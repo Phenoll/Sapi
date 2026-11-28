@@ -1,8 +1,10 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore, useCallback } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { AuthrClient } from "@authrspace/sdk";
+import { useWallet } from "@solana/wallet-adapter-react";
+import { useWalletModal } from "@solana/wallet-adapter-react-ui";
+import { API_BASE } from "@/utils/api";
 import {
   Bell,
   LayoutDashboard,
@@ -32,20 +34,18 @@ import {
   X,
   Camera,
   Upload,
+  AlertCircle,
 } from "lucide-react";
 import Link from "next/link";
 
-const authr = new AuthrClient({
-  clientId: process.env.NEXT_PUBLIC_AUTHR_CLIENT_ID || "",
-});
-
 export type ThemeMode = "light" | "dark" | "system";
+export type AuthMethod = "wallet" | "email" | "demo";
 
 export interface WorkspaceItem {
   id: string;
   name: string;
   category: string;
-  stellarAddress: string;
+  solanaWallet: string;
   currency: string;
   logoUrl?: string;
 }
@@ -55,7 +55,7 @@ export interface UserProfileData {
   email: string;
   title: string;
   workspaceName: string;
-  stellarAddress: string;
+  solanaWallet: string;
   currency: string;
   onboarded: boolean;
   country?: string;
@@ -63,34 +63,74 @@ export interface UserProfileData {
   workspaceLogo?: string;
   activeWorkspaceId?: string;
   workspaces?: WorkspaceItem[];
+  authMethod?: AuthMethod;
+}
+
+const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const emptySubscribe = () => () => {};
+
+export function sanitizeSolanaAddress(value?: string | null): string {
+  if (!value || typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed.length < 32 || trimmed.length > 44) return "";
+  let num = BigInt(0);
+  for (const ch of trimmed) {
+    const idx = B58_ALPHABET.indexOf(ch);
+    if (idx === -1) return "";
+    num = num * BigInt(58) + BigInt(idx);
+  }
+  const hex = num === BigInt(0) ? "" : num.toString(16);
+  const byteLen = Math.ceil(hex.length / 2);
+  let leadingZeros = 0;
+  for (const ch of trimmed) {
+    if (ch === "1") leadingZeros++;
+    else break;
+  }
+  return leadingZeros + byteLen === 32 ? trimmed : "";
+}
+
+function normalizeCurrencyOption(rawCurrency?: string): string {
+  if (!rawCurrency || /stellar|xlm/i.test(rawCurrency)) {
+    if (rawCurrency && /ngn/i.test(rawCurrency)) {
+      return "USDC / NGN Display";
+    }
+    return "USDC (Solana Devnet)";
+  }
+  return rawCurrency;
 }
 
 const COUNTRIES = [
-  { name: "Nigeria", currency: "USDC (Stellar) / NGN" },
-  { name: "Kenya", currency: "USDC (Stellar) / KES" },
-  { name: "Ghana", currency: "USDC (Stellar) / GHS" },
-  { name: "South Africa", currency: "USDC (Stellar) / ZAR" },
-  { name: "Rwanda", currency: "USDC (Stellar) / RWF" },
-  { name: "Egypt", currency: "USDC (Stellar) / EGP" },
-  { name: "United Kingdom", currency: "USDC (Stellar) / GBP" },
-  { name: "United States", currency: "USDC (Stellar) / USD" },
-  { name: "Canada", currency: "USDC (Stellar) / CAD" },
-  { name: "Other / Global", currency: "USDC (Stellar)" },
+  { name: "Nigeria", currency: "USDC / NGN Display" },
+  { name: "Kenya", currency: "USDC (Solana Devnet)" },
+  { name: "Ghana", currency: "USDC (Solana Devnet)" },
+  { name: "South Africa", currency: "USDC (Solana Devnet)" },
+  { name: "Rwanda", currency: "USDC (Solana Devnet)" },
+  { name: "Egypt", currency: "USDC (Solana Devnet)" },
+  { name: "United Kingdom", currency: "USDC (Solana Devnet)" },
+  { name: "United States", currency: "USDC (Solana Devnet)" },
+  { name: "Canada", currency: "USDC (Solana Devnet)" },
+  { name: "Other / Global", currency: "USDC (Solana Devnet)" },
 ];
 
-const EMPTY_PROFILE = (email = "", name = ""): UserProfileData => ({
+const EMPTY_PROFILE = (
+  email = "",
+  name = "",
+  solanaWallet = "",
+  authMethod: AuthMethod = "email"
+): UserProfileData => ({
   fullName: name,
-  email: email,
+  email,
   title: "Product Designer & Engineer",
   country: "Nigeria",
   avatarUrl: "",
   workspaceName: "",
   workspaceLogo: "",
-  stellarAddress: "",
-  currency: "USDC (Stellar)",
+  solanaWallet: sanitizeSolanaAddress(solanaWallet),
+  currency: "USDC (Solana Devnet)",
   activeWorkspaceId: "ws_default",
   workspaces: [],
   onboarded: false,
+  authMethod,
 });
 
 export function compressImageFile(file: File, maxSize = 180): Promise<string> {
@@ -138,21 +178,36 @@ export function normalizeProfile(
   raw: Partial<UserProfileData>,
   fallbackEmail = ""
 ): UserProfileData {
+  const rawRecord = raw as Record<string, unknown>;
+  const legacyRootWallet =
+    typeof rawRecord.stellarAddress === "string" ? rawRecord.stellarAddress : "";
   const email = (raw.email || fallbackEmail).toLowerCase().trim();
   const existingWorkspaces: WorkspaceItem[] =
     Array.isArray(raw.workspaces) && raw.workspaces.length > 0
-      ? raw.workspaces
+      ? raw.workspaces.map((w, idx) => {
+          const wsRecord = w as unknown as Record<string, unknown>;
+          const legacyWsWallet =
+            typeof wsRecord.stellarAddress === "string" ? wsRecord.stellarAddress : "";
+          return {
+            id: w.id || `ws_${idx + 1}`,
+            name: w.name || "My Workspace",
+            category: w.category || "Creative & Engineering",
+            solanaWallet: sanitizeSolanaAddress(w.solanaWallet || legacyWsWallet),
+            currency: normalizeCurrencyOption(w.currency),
+            logoUrl: w.logoUrl || "",
+          };
+        })
       : raw.workspaceName
         ? [
-          {
-            id: "ws_1",
-            name: raw.workspaceName,
-            category: raw.title || "Creative & Engineering",
-            stellarAddress: raw.stellarAddress || "",
-            currency: raw.currency || "USDC (Stellar)",
-            logoUrl: raw.workspaceLogo || "",
-          },
-        ]
+            {
+              id: "ws_1",
+              name: raw.workspaceName,
+              category: raw.title || "Creative & Engineering",
+              solanaWallet: sanitizeSolanaAddress(raw.solanaWallet || legacyRootWallet),
+              currency: normalizeCurrencyOption(raw.currency),
+              logoUrl: raw.workspaceLogo || "",
+            },
+          ]
         : [];
 
   const activeId =
@@ -170,54 +225,50 @@ export function normalizeProfile(
     avatarUrl: raw.avatarUrl || "",
     workspaceName: activeWs?.name || raw.workspaceName || "",
     workspaceLogo: activeWs?.logoUrl ?? raw.workspaceLogo ?? "",
-    stellarAddress: activeWs?.stellarAddress ?? raw.stellarAddress ?? "",
-    currency: activeWs?.currency || raw.currency || "USDC (Stellar)",
+    solanaWallet:
+      activeWs?.solanaWallet ||
+      sanitizeSolanaAddress(raw.solanaWallet || legacyRootWallet),
+    currency: activeWs?.currency || normalizeCurrencyOption(raw.currency),
     activeWorkspaceId: activeId,
     workspaces: existingWorkspaces,
     onboarded: Boolean(raw.onboarded && existingWorkspaces.length > 0),
+    authMethod: raw.authMethod || "email",
   };
 }
 
-// Only called on Sign Out so it never interferes with authr.signIn()
-function clearAuthrStorageOnLogout() {
-  if (typeof window === "undefined") return;
-  try {
-    const sdkAny = authr as unknown as {
-      signOut?: () => void;
-      logout?: () => void;
-    };
-    sdkAny.signOut?.();
-    sdkAny.logout?.();
-  } catch {
-    // ignore
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
   }
-
-  const keysToRemove: string[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i) || "";
-    const lower = k.toLowerCase();
-    if (
-      !k.startsWith("sapi_profile_") &&
-      !k.startsWith("sapi_theme") &&
-      !k.startsWith("sapi_notif_") &&
-      (lower.includes("authr") || lower.includes("token") || lower.includes("session"))
-    ) {
-      keysToRemove.push(k);
-    }
-  }
-  keysToRemove.forEach((k) => localStorage.removeItem(k));
+  return btoa(binary);
 }
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { publicKey, connected, signMessage, disconnect } = useWallet();
+  const { setVisible } = useWalletModal();
 
-  const [isClient, setIsClient] = useState(false);
+  const isClient = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [authrOpened, setAuthrOpened] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [fullNameInput, setFullNameInput] = useState("");
+  const [emailInput, setEmailInput] = useState("");
+  const [passwordInput, setPasswordInput] = useState("");
+  const [isSubmittingEmail, setIsSubmittingEmail] = useState(false);
+  const [isSigningWallet, setIsSigningWallet] = useState(false);
+  const [walletStatusText, setWalletStatusText] = useState("");
+  const [pendingWalletAuth, setPendingWalletAuth] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeMode>("light");
 
-  const [profile, setProfile] = useState<UserProfileData>(EMPTY_PROFILE());
+  const [profile, setProfile] = useState<UserProfileData>(() => EMPTY_PROFILE());
 
   // New Workspace Modal State
   const [isNewWorkspaceModalOpen, setIsNewWorkspaceModalOpen] = useState(false);
@@ -234,15 +285,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState([
     {
       id: 1,
-      title: "Stellar Network Connected",
-      desc: "Horizon mainnet/testnet verification is active.",
+      title: "Solana Devnet Connected",
+      desc: "Real-time Solana Devnet USDC RPC verification is active.",
       time: "Just now",
       unread: true,
     },
     {
       id: 2,
       title: "Multi-Workspace Engine Ready",
-      desc: "Upload custom logos and switch between brands anytime.",
+      desc: "Upload custom logos and bind Solana payout wallets anytime.",
       time: "2m ago",
       unread: true,
     },
@@ -251,9 +302,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const workspaceRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
-  const authPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const persistAndBroadcastProfile = (updated: UserProfileData) => {
+  const persistAndBroadcastProfile = useCallback((updated: UserProfileData) => {
     const cleanEmail = updated.email.toLowerCase().trim();
     const normalized = normalizeProfile(updated, cleanEmail);
     setProfile(normalized);
@@ -263,28 +313,40 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     }
     localStorage.setItem("sapi_user_profile", JSON.stringify(normalized));
     window.dispatchEvent(new Event("sapi_profile_updated"));
-  };
+  }, []);
 
-  const loadAccountState = () => {
+  const clearSessionStorage = useCallback(() => {
+    localStorage.removeItem("sapi_auth_token");
+    localStorage.removeItem("sapi_auth");
+    localStorage.removeItem("sapi_active_email");
+    localStorage.removeItem("sapi_user_profile");
+    localStorage.removeItem("sapi_demo_mode");
+  }, []);
+
+  const loadAccountState = useCallback(() => {
+    const token = localStorage.getItem("sapi_auth_token") || "";
+    const isDemo = localStorage.getItem("sapi_demo_mode") === "true";
     const authFlag = localStorage.getItem("sapi_auth") === "true";
     const activeEmail = (localStorage.getItem("sapi_active_email") || "").toLowerCase().trim();
 
-    setIsAuthenticated(authFlag && !!activeEmail);
+    const validSession = Boolean(activeEmail && ((token && authFlag) || (isDemo && authFlag)));
+    setIsAuthenticated(validSession);
 
-    if (authFlag && activeEmail) {
+    if (validSession) {
       const accountKey = `sapi_profile_${activeEmail}`;
       const savedForThisEmail = localStorage.getItem(accountKey);
 
       if (savedForThisEmail) {
         try {
           const parsed = normalizeProfile(JSON.parse(savedForThisEmail), activeEmail);
+          if (isDemo) parsed.authMethod = "demo";
           setProfile(parsed);
           localStorage.setItem("sapi_user_profile", JSON.stringify(parsed));
         } catch {
-          setProfile(EMPTY_PROFILE(activeEmail));
+          setProfile(EMPTY_PROFILE(activeEmail, "", "", isDemo ? "demo" : "email"));
         }
       } else {
-        const fresh = EMPTY_PROFILE(activeEmail);
+        const fresh = EMPTY_PROFILE(activeEmail, "", "", isDemo ? "demo" : "email");
         setProfile(fresh);
         localStorage.setItem("sapi_user_profile", JSON.stringify(fresh));
       }
@@ -293,116 +355,84 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     const savedTheme = (localStorage.getItem("sapi_theme") as ThemeMode) || "light";
     setTheme(savedTheme);
     applyThemeToDOM(savedTheme);
-  };
+  }, []);
 
-  const extractAuthrIdentity = (): { email: string; name: string } | null => {
-    try {
-      interface AuthrUserPayload {
-        email?: string;
-        name?: string;
-        fullName?: string;
-      }
-      const sdkAny = authr as unknown as {
-        getUser?: () => AuthrUserPayload;
-        getSession?: () => { user?: AuthrUserPayload };
-        user?: AuthrUserPayload;
-      };
-      const u: AuthrUserPayload | undefined =
-        sdkAny.getUser?.() || sdkAny.getSession?.()?.user || sdkAny.user;
+  const completeUserSession = useCallback(
+    (opts: {
+      email: string;
+      fullName?: string;
+      walletAddress?: string | null;
+      authMethod: AuthMethod;
+      token?: string;
+    }) => {
+      const cleanEmail = opts.email.toLowerCase().trim();
+      if (!cleanEmail) return;
 
-      if (u?.email) {
-        return {
-          email: u.email.toLowerCase().trim(),
-          name: u.name || u.fullName || "",
-        };
-      }
-
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i) || "";
-        if (k.toLowerCase().includes("authr") && !k.startsWith("sapi_")) {
-          const val = localStorage.getItem(k) || "";
-          if (val.includes("@")) {
-            try {
-              const parsed = JSON.parse(val);
-              const foundEmail = parsed?.email || parsed?.user?.email;
-              const foundName =
-                parsed?.name ||
-                parsed?.fullName ||
-                parsed?.user?.name ||
-                parsed?.user?.fullName ||
-                "";
-              if (foundEmail) {
-                return {
-                  email: String(foundEmail).toLowerCase().trim(),
-                  name: String(foundName),
-                };
-              }
-            } catch {
-              // ignore
-            }
-          }
+      if (opts.authMethod === "demo") {
+        localStorage.setItem("sapi_demo_mode", "true");
+        localStorage.removeItem("sapi_auth_token");
+      } else {
+        localStorage.removeItem("sapi_demo_mode");
+        if (opts.token) {
+          localStorage.setItem("sapi_auth_token", opts.token);
         }
       }
-    } catch {
-      // ignore
-    }
-    return null;
-  };
+      localStorage.setItem("sapi_auth", "true");
+      localStorage.setItem("sapi_active_email", cleanEmail);
 
-  const finalizeAuthrLogin = (email: string, name = "") => {
-    if (authPollRef.current) {
-      clearInterval(authPollRef.current);
-      authPollRef.current = null;
-    }
+      const cleanWallet = sanitizeSolanaAddress(opts.walletAddress || "");
+      const existingData = localStorage.getItem(`sapi_profile_${cleanEmail}`);
 
-    const cleanEmail = email.toLowerCase().trim();
-    localStorage.setItem("sapi_active_email", cleanEmail);
-    localStorage.setItem("sapi_auth", "true");
+      let nextProfile: UserProfileData;
+      if (existingData) {
+        try {
+          const parsed = normalizeProfile(JSON.parse(existingData), cleanEmail);
+          nextProfile = {
+            ...parsed,
+            fullName: parsed.fullName || opts.fullName || "",
+            solanaWallet: parsed.solanaWallet || cleanWallet,
+            authMethod: opts.authMethod,
+          };
+          if (cleanWallet && nextProfile.workspaces && nextProfile.workspaces.length > 0) {
+            nextProfile.workspaces = nextProfile.workspaces.map((ws) =>
+              ws.id === nextProfile.activeWorkspaceId && !ws.solanaWallet
+                ? { ...ws, solanaWallet: cleanWallet }
+                : ws
+            );
+          }
+        } catch {
+          nextProfile = EMPTY_PROFILE(
+            cleanEmail,
+            opts.fullName || "",
+            cleanWallet,
+            opts.authMethod
+          );
+        }
+      } else {
+        nextProfile = EMPTY_PROFILE(
+          cleanEmail,
+          opts.fullName || "",
+          cleanWallet,
+          opts.authMethod
+        );
+      }
 
-    const existingAccountData = localStorage.getItem(`sapi_profile_${cleanEmail}`);
-    if (existingAccountData) {
-      const parsed = normalizeProfile(JSON.parse(existingAccountData), cleanEmail);
-      setProfile(parsed);
-      localStorage.setItem("sapi_user_profile", JSON.stringify(parsed));
-    } else {
-      const freshProfile = EMPTY_PROFILE(cleanEmail, name);
-      setProfile(freshProfile);
-      localStorage.setItem("sapi_user_profile", JSON.stringify(freshProfile));
-    }
+      localStorage.setItem(`sapi_profile_${cleanEmail}`, JSON.stringify(nextProfile));
+      localStorage.setItem("sapi_user_profile", JSON.stringify(nextProfile));
+      setProfile(nextProfile);
+      setAuthError(null);
+      setIsAuthenticated(true);
+    },
+    []
+  );
 
-    setAuthrOpened(false);
-    setIsAuthenticated(true);
-  };
-
+  // Hydrate persisted session & silently verify non-demo token against /auth/me
   useEffect(() => {
-    setIsClient(true);
     loadAccountState();
 
     const handleUpdate = () => loadAccountState();
     window.addEventListener("sapi_profile_updated", handleUpdate);
     window.addEventListener("sapi_theme_updated", handleUpdate);
-
-    // Listen for postMessage events from the Authr popup/iframe
-    const handleWindowMessage = (event: MessageEvent) => {
-      const data = event.data;
-      if (data && typeof data === "object") {
-        const email =
-          data.email ||
-          data.user?.email ||
-          data.payload?.email ||
-          data.payload?.user?.email;
-        const name =
-          data.name ||
-          data.user?.name ||
-          data.payload?.name ||
-          data.payload?.user?.name ||
-          "";
-        if (typeof email === "string" && email.includes("@")) {
-          finalizeAuthrLogin(email, name);
-        }
-      }
-    };
-    window.addEventListener("message", handleWindowMessage);
 
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const handleSystemChange = () => {
@@ -411,14 +441,35 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     };
     mediaQuery.addEventListener("change", handleSystemChange);
 
+    const token = localStorage.getItem("sapi_auth_token");
+    const isDemo = localStorage.getItem("sapi_demo_mode") === "true";
+    const controller = new AbortController();
+
+    if (token && !isDemo) {
+      fetch(`${API_BASE}/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+        cache: "no-store",
+      })
+        .then((res) => {
+          if (res.status === 401) {
+            clearSessionStorage();
+            setProfile(EMPTY_PROFILE());
+            setIsAuthenticated(false);
+          }
+        })
+        .catch(() => {
+          // Keep local session active if backend is temporarily offline
+        });
+    }
+
     return () => {
+      controller.abort();
       window.removeEventListener("sapi_profile_updated", handleUpdate);
       window.removeEventListener("sapi_theme_updated", handleUpdate);
-      window.removeEventListener("message", handleWindowMessage);
       mediaQuery.removeEventListener("change", handleSystemChange);
-      if (authPollRef.current) clearInterval(authPollRef.current);
     };
-  }, []);
+  }, [loadAccountState, clearSessionStorage]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -436,6 +487,230 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
+  const performWalletSignIn = useCallback(
+    async (walletAddress: string) => {
+      if (!signMessage) {
+        setAuthError(
+          "Your connected wallet does not support message signing. Please use Phantom or Solflare."
+        );
+        return;
+      }
+
+      setAuthError(null);
+      setIsSigningWallet(true);
+      setWalletStatusText("Requesting sign-in challenge...");
+
+      try {
+        const nonceRes = await fetch(`${API_BASE}/auth/wallet/nonce`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wallet_address: walletAddress }),
+        });
+
+        const nonceData = await nonceRes.json().catch(() => null);
+        if (!nonceRes.ok || !nonceData?.message) {
+          throw new Error(
+            nonceData?.detail || "Could not create wallet sign-in challenge."
+          );
+        }
+
+        setWalletStatusText("Approve signature in wallet...");
+        const encoded = new TextEncoder().encode(nonceData.message);
+        const sigBytes = await signMessage(encoded);
+        const signatureB64 = uint8ToBase64(sigBytes);
+
+        setWalletStatusText("Verifying Ed25519 signature...");
+        const verifyRes = await fetch(`${API_BASE}/auth/wallet/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            wallet_address: walletAddress,
+            message: nonceData.message,
+            signature: signatureB64,
+          }),
+        });
+
+        const verifyData = await verifyRes.json().catch(() => null);
+        if (!verifyRes.ok || !verifyData?.token || !verifyData?.user) {
+          throw new Error(
+            verifyData?.detail || "Solana wallet signature verification failed."
+          );
+        }
+
+        completeUserSession({
+          email: verifyData.user.email,
+          fullName: verifyData.user.full_name || "",
+          walletAddress: verifyData.user.wallet_address || walletAddress,
+          authMethod: "wallet",
+          token: verifyData.token,
+        });
+      } catch (err: unknown) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : "Wallet sign-in was cancelled or failed."
+        );
+      } finally {
+        setIsSigningWallet(false);
+        setWalletStatusText("");
+      }
+    },
+    [signMessage, completeUserSession]
+  );
+
+  const [pendingOnboardingWallet, setPendingOnboardingWallet] = useState(false);
+  const [showManualOnboardingWallet, setShowManualOnboardingWallet] = useState(false);
+
+  useEffect(() => {
+    if (pendingWalletAuth && connected && publicKey) {
+      setPendingWalletAuth(false);
+      performWalletSignIn(publicKey.toBase58());
+    }
+  }, [pendingWalletAuth, connected, publicKey, performWalletSignIn]);
+
+  useEffect(() => {
+    if (pendingOnboardingWallet && connected && publicKey) {
+      setPendingOnboardingWallet(false);
+      setProfile((prev) => ({ ...prev, solanaWallet: publicKey.toBase58() }));
+    }
+  }, [pendingOnboardingWallet, connected, publicKey]);
+
+  const handleConnectOnboardingWallet = () => {
+    if (connected && publicKey) {
+      setProfile((prev) => ({ ...prev, solanaWallet: publicKey.toBase58() }));
+      return;
+    }
+    setPendingOnboardingWallet(true);
+    setVisible(true);
+  };
+
+  const handleContinueWithSolanaWallet = () => {
+    setAuthError(null);
+    if (connected && publicKey) {
+      performWalletSignIn(publicKey.toBase58());
+      return;
+    }
+    setPendingWalletAuth(true);
+    setVisible(true);
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setAuthError("Please enter a valid email address.");
+      return;
+    }
+    if (passwordInput.length < 6) {
+      setAuthError("Password must be at least 6 characters.");
+      return;
+    }
+
+    setIsSubmittingEmail(true);
+    try {
+      const endpoint = authMode === "register" ? "/auth/register" : "/auth/login";
+      const payload =
+        authMode === "register"
+          ? {
+              email: cleanEmail,
+              password: passwordInput,
+              full_name: fullNameInput.trim(),
+            }
+          : {
+              email: cleanEmail,
+              password: passwordInput,
+            };
+
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.token || !data?.user) {
+        setAuthError(
+          data?.detail ||
+            (authMode === "register"
+              ? "Unable to create account."
+              : "Invalid email or password.")
+        );
+        return;
+      }
+
+      completeUserSession({
+        email: data.user.email,
+        fullName: data.user.full_name || fullNameInput.trim(),
+        walletAddress: data.user.wallet_address,
+        authMethod: "email",
+        token: data.token,
+      });
+    } catch {
+      setAuthError(
+        "Unable to reach the Sapi authentication server. Ensure the FastAPI backend is running."
+      );
+    } finally {
+      setIsSubmittingEmail(false);
+    }
+  };
+
+  const handleDemoEntry = () => {
+    const demoEmail = "demo@sapi.finance";
+    const demoName = "Sapi Demo Studio";
+
+    const existingData = localStorage.getItem(`sapi_profile_${demoEmail}`);
+    if (!existingData) {
+      const demoWorkspace: WorkspaceItem = {
+        id: `ws_demo_${Date.now()}`,
+        name: "Sapi Demo Studio",
+        category: "Creative & Engineering",
+        solanaWallet: "",
+        currency: "USDC (Solana Devnet)",
+        logoUrl: "",
+      };
+      const demoProfile: UserProfileData = {
+        fullName: demoName,
+        email: demoEmail,
+        title: "Product Designer & Engineer",
+        country: "Nigeria",
+        avatarUrl: "",
+        workspaceName: demoWorkspace.name,
+        workspaceLogo: "",
+        solanaWallet: demoWorkspace.solanaWallet,
+        currency: demoWorkspace.currency,
+        activeWorkspaceId: demoWorkspace.id,
+        workspaces: [demoWorkspace],
+        onboarded: true,
+        authMethod: "demo",
+      };
+      localStorage.setItem(`sapi_profile_${demoEmail}`, JSON.stringify(demoProfile));
+    }
+
+    completeUserSession({
+      email: demoEmail,
+      fullName: demoName,
+      authMethod: "demo",
+    });
+  };
+
+  const handleSignOut = () => {
+    clearSessionStorage();
+    setProfile(EMPTY_PROFILE());
+    setPasswordInput("");
+    setAuthError(null);
+    setPendingWalletAuth(false);
+    setIsAuthenticated(false);
+    setIsProfileOpen(false);
+    try {
+      if (connected) {
+        disconnect().catch(() => {});
+      }
+    } catch {}
+    router.push("/");
+  };
+
   const handleSelectTheme = (newMode: ThemeMode) => {
     setTheme(newMode);
     localStorage.setItem("sapi_theme", newMode);
@@ -443,68 +718,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     window.dispatchEvent(new Event("sapi_theme_updated"));
   };
 
-  // Fires authr.signIn() IMMEDIATELY and synchronously so the Authr popup always mounts!
-  const handleLaunchAuthr = () => {
-    try {
-      const maybePromise = (authr as unknown as { signIn: () => unknown }).signIn();
-      setAuthrOpened(true);
-
-      // If Authr returns a Promise that resolves when the user finishes signing in:
-      if (maybePromise && typeof (maybePromise as Promise<unknown>).then === "function") {
-        (maybePromise as Promise<unknown>)
-          .then((res) => {
-            const r = res as
-              | { email?: string; name?: string; user?: { email?: string; name?: string } }
-              | undefined;
-            const resolvedEmail = r?.email || r?.user?.email;
-            const resolvedName = r?.name || r?.user?.name || "";
-            if (resolvedEmail) {
-              finalizeAuthrLogin(resolvedEmail, resolvedName);
-            }
-          })
-          .catch((err) => {
-            console.warn("Authr signIn promise rejected:", err);
-          });
-      }
-
-      // Also poll SDK state in case Authr writes user session to SDK/storage without resolving a promise
-      if (authPollRef.current) clearInterval(authPollRef.current);
-      authPollRef.current = setInterval(() => {
-        const identity = extractAuthrIdentity();
-        if (identity?.email) {
-          finalizeAuthrLogin(identity.email, identity.name);
-        }
-      }, 800);
-    } catch (err) {
-      console.error("Failed to launch Authr:", err);
-      setAuthrOpened(true);
-    }
-  };
-
-  const handleSignOut = () => {
-    if (authPollRef.current) clearInterval(authPollRef.current);
-    clearAuthrStorageOnLogout();
-    localStorage.removeItem("sapi_auth");
-    localStorage.removeItem("sapi_active_email");
-    localStorage.removeItem("sapi_user_profile");
-    setProfile(EMPTY_PROFILE());
-    setIsAuthenticated(false);
-    setAuthrOpened(false);
-    setIsProfileOpen(false);
-    router.push("/");
-  };
-
   const handleCompleteSapiSetup = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = (profile.email || "creator@sapi.space").toLowerCase().trim();
+    const cleanEmail = (profile.email || "creator@sapi.finance").toLowerCase().trim();
     const firstWorkspace: WorkspaceItem = {
       id: `ws_${Date.now()}`,
       name:
         profile.workspaceName.trim() ||
         `${(profile.fullName || "My").split(" ")[0]}'s Workspace`,
       category: profile.title || "Creative & Engineering",
-      stellarAddress: profile.stellarAddress.trim(),
-      currency: profile.currency || "USDC (Stellar)",
+      solanaWallet: sanitizeSolanaAddress(profile.solanaWallet),
+      currency: profile.currency || "USDC (Solana Devnet)",
       logoUrl: profile.workspaceLogo || "",
     };
 
@@ -514,7 +738,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       fullName: profile.fullName.trim() || cleanEmail.split("@")[0],
       workspaceName: firstWorkspace.name,
       workspaceLogo: firstWorkspace.logoUrl,
-      stellarAddress: firstWorkspace.stellarAddress,
+      solanaWallet: firstWorkspace.solanaWallet,
       currency: firstWorkspace.currency,
       activeWorkspaceId: firstWorkspace.id,
       workspaces: [firstWorkspace],
@@ -537,7 +761,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       activeWorkspaceId: target.id,
       workspaceName: target.name,
       workspaceLogo: target.logoUrl || "",
-      stellarAddress: target.stellarAddress,
+      solanaWallet: target.solanaWallet,
       currency: target.currency,
     };
     persistAndBroadcastProfile(updated);
@@ -552,8 +776,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       id: `ws_${Date.now()}`,
       name: newWsName.trim(),
       category: newWsCategory.trim() || "General",
-      stellarAddress: newWsWallet.trim(),
-      currency: profile.currency || "USDC (Stellar)",
+      solanaWallet: sanitizeSolanaAddress(newWsWallet),
+      currency: profile.currency || "USDC (Solana Devnet)",
       logoUrl: newWsLogo,
     };
 
@@ -562,7 +786,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       activeWorkspaceId: newWs.id,
       workspaceName: newWs.name,
       workspaceLogo: newWs.logoUrl || "",
-      stellarAddress: newWs.stellarAddress,
+      solanaWallet: newWs.solanaWallet,
       workspaces: [...workspaceList, newWs],
     };
 
@@ -590,7 +814,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   if (!isClient) return null;
 
   // ---------------------------------------------------------------------------
-  // 1. SPLIT-SCREEN LOGIN (Direct Authr Modal Trigger)
+  // 1. SPLIT-SCREEN LOGIN (Solana Wallet Ed25519 + Native Email/Password)
   // ---------------------------------------------------------------------------
   if (!isAuthenticated) {
     return (
@@ -614,13 +838,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="my-12 relative z-10 max-w-lg">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-[#FADCD0] mb-6">
-              <Sparkles size={13} /> Powered by Stellar USDC Settlement
+              <Sparkles size={13} /> Powered by Solana Devnet USDC
             </div>
             <h1 className="text-3xl lg:text-5xl font-bold tracking-tight leading-[1.15] mb-6 text-white">
-              Borderless invoicing for African creators & engineers.
+              Borderless invoicing for African creators &amp; engineers.
             </h1>
             <p className="text-[#A09D98] text-base leading-relaxed mb-8">
-              Generate high-craft invoices across multiple brands, share verifiable client payment links, and settle cross-border payments directly into your Stellar wallet.
+              Generate high-craft invoices across multiple brands, share verifiable client payment links, and settle cross-border USDC payments directly into your Solana wallet.
             </p>
 
             <div className="grid grid-cols-2 gap-4 pt-6 border-t border-white/10">
@@ -635,7 +859,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <Globe className="text-[#C85228] shrink-0 mt-0.5" size={18} />
                 <div>
                   <p className="text-sm font-semibold text-white">Instant Settlement</p>
-                  <p className="text-xs text-[#8C8985]">Automated Horizon memo matching</p>
+                  <p className="text-xs text-[#8C8985]">Solana Pay QR &amp; Devnet RPC verification</p>
                 </div>
               </div>
             </div>
@@ -643,11 +867,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="text-xs text-[#8C8985] flex items-center justify-between relative z-10">
             <span>© 2026 Sapi Financial Technologies</span>
-            <span>Identity by Authr.space</span>
+            <span>Solana Ed25519 + Native Auth</span>
           </div>
         </div>
 
-        {/* Right Auth Panel — Direct Authr Trigger */}
+        {/* Right Auth Panel */}
         <div className="lg:w-1/2 flex items-center justify-center p-8 lg:p-20">
           <div className="max-w-sm w-full">
             <div className="mb-8">
@@ -655,51 +879,187 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 Enter your workspace
               </h2>
               <p className="text-sm text-[#686662] mt-2 leading-relaxed">
-                Authenticate with Authr to access your invoices, clients, and Stellar settlement ledger.
+                Sign in with your Solana wallet or email to access your invoices, clients, and USDC settlement ledger.
               </p>
             </div>
 
+            {/* Primary CTA: Solana Wallet Sign-In */}
             <button
               type="button"
-              onClick={handleLaunchAuthr}
-              className="w-full bg-[#C85228] hover:bg-[#B0451F] active:scale-[0.99] text-white font-semibold py-3.5 px-5 rounded-xl transition-all flex items-center justify-between shadow-sm cursor-pointer"
+              onClick={handleContinueWithSolanaWallet}
+              disabled={isSigningWallet}
+              className="w-full bg-[#C85228] hover:bg-[#B0451F] active:scale-[0.99] text-white font-semibold py-3.5 px-5 rounded-xl transition-all flex items-center justify-between shadow-sm cursor-pointer disabled:opacity-80 disabled:cursor-wait"
             >
-              <span>Continue with Authr</span>
-              <ArrowRight size={17} />
+              {isSigningWallet ? (
+                <>
+                  <span className="flex items-center gap-2">
+                    <Loader2 size={17} className="text-white animate-spin shrink-0" />
+                    <span>{walletStatusText || "Signing in with wallet..."}</span>
+                  </span>
+                  <span className="text-xs text-white/70 font-normal">Phantom</span>
+                </>
+              ) : (
+                <>
+                  <span className="flex items-center gap-2.5">
+                    <Wallet size={17} className="shrink-0" />
+                    <span>Continue with Solana Wallet</span>
+                  </span>
+                  <ArrowRight size={17} />
+                </>
+              )}
             </button>
 
-            {/* Only appears after the user clicks Continue with Authr in case the popup is decoupled */}
-            {authrOpened && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const fd = new FormData(e.currentTarget);
-                  const email = String(fd.get("confirmedEmail") || "").trim();
-                  const name = String(fd.get("confirmedName") || "").trim();
-                  if (email) finalizeAuthrLogin(email, name);
-                }}
-                className="mt-6 pt-6 border-t border-[#EAE8E4] space-y-3"
-              >
-                <div className="flex items-center gap-2 text-xs font-medium text-[#686662]">
-                  <Loader2 size={14} className="text-[#C85228] animate-spin shrink-0" />
-                  <span>Authr modal active — enter your Authr email once signed in:</span>
+            {authError && (
+              <div className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                <AlertCircle size={15} className="shrink-0 mt-0.5 text-red-500" />
+                <span className="font-medium leading-relaxed">{authError}</span>
+              </div>
+            )}
+
+            {/* Divider */}
+            <div className="my-5 flex items-center gap-3">
+              <div className="h-px flex-1 bg-[#EAE8E4]" />
+              <span className="text-[11px] font-medium uppercase tracking-[0.12em] text-[#8C8985]">
+                or continue with email
+              </span>
+              <div className="h-px flex-1 bg-[#EAE8E4]" />
+            </div>
+
+            {/* Secondary Card: Sign In / Create Account Toggle */}
+            <form
+              onSubmit={handleEmailAuthSubmit}
+              className="rounded-xl border border-[#EAE8E4] bg-[#FAF9F6]/60 p-4 transition-all"
+            >
+              <div className="flex items-center bg-[#F3F2EE] p-1 rounded-lg border border-[#E5E4DF] mb-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode("login");
+                    setAuthError(null);
+                  }}
+                  className={`flex-1 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                    authMode === "login"
+                      ? "bg-white text-[#181615] shadow-2xs"
+                      : "text-[#686662] hover:text-gray-900"
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode("register");
+                    setAuthError(null);
+                  }}
+                  className={`flex-1 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                    authMode === "register"
+                      ? "bg-white text-[#181615] shadow-2xs"
+                      : "text-[#686662] hover:text-gray-900"
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {authMode === "register" && (
+                  <div>
+                    <label
+                      htmlFor="sapi-auth-fullname"
+                      className="block text-[11px] font-medium text-[#686662] mb-1"
+                    >
+                      Full Name
+                    </label>
+                    <input
+                      id="sapi-auth-fullname"
+                      type="text"
+                      autoComplete="name"
+                      value={fullNameInput}
+                      onChange={(e) => setFullNameInput(e.target.value)}
+                      placeholder="Adaeze Okonkwo"
+                      className="w-full rounded-lg border border-[#EAE8E4] bg-white px-3 py-2 text-sm text-[#181615] placeholder:text-[#A3A09B] focus:border-[#C85228] focus:outline-none focus:ring-2 focus:ring-[#C85228]/15"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="sapi-inline-email"
+                    className="block text-[11px] font-medium text-[#686662] mb-1"
+                  >
+                    Email
+                  </label>
+                  <input
+                    id="sapi-inline-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="you@studio.com"
+                    className="w-full rounded-lg border border-[#EAE8E4] bg-white px-3 py-2 text-sm text-[#181615] placeholder:text-[#A3A09B] focus:border-[#C85228] focus:outline-none focus:ring-2 focus:ring-[#C85228]/15"
+                  />
                 </div>
-                <input
-                  name="confirmedEmail"
-                  type="email"
-                  required
-                  placeholder="Your Authr email address..."
-                  defaultValue={extractAuthrIdentity()?.email || ""}
-                  className="w-full bg-white border border-[#E5E4DF] rounded-xl px-3.5 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-[#C85228]"
-                />
+
+                <div>
+                  <label
+                    htmlFor="sapi-inline-password"
+                    className="block text-[11px] font-medium text-[#686662] mb-1"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="sapi-inline-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder={authMode === "register" ? "Minimum 6 characters" : "Enter password"}
+                    className="w-full rounded-lg border border-[#EAE8E4] bg-white px-3 py-2 text-sm text-[#181615] placeholder:text-[#A3A09B] focus:border-[#C85228] focus:outline-none focus:ring-2 focus:ring-[#C85228]/15"
+                  />
+                </div>
+
                 <button
                   type="submit"
-                  className="w-full bg-[#181615] hover:bg-[#2A2724] text-white text-xs font-semibold py-2.5 px-4 rounded-xl transition-colors cursor-pointer"
+                  disabled={isSubmittingEmail}
+                  className="w-full mt-1 bg-[#181615] hover:bg-[#2C2826] active:scale-[0.99] text-white font-semibold py-2.5 px-4 rounded-lg transition-all flex items-center justify-center gap-2 text-xs sm:text-sm cursor-pointer disabled:opacity-70 disabled:cursor-wait"
                 >
-                  Proceed to Workspace →
+                  {isSubmittingEmail ? (
+                    <>
+                      <Loader2 size={15} className="animate-spin shrink-0" />
+                      <span>
+                        {authMode === "register" ? "Creating account..." : "Signing in..."}
+                      </span>
+                    </>
+                  ) : (
+                    <span>
+                      {authMode === "register"
+                        ? "Create Workspace Account →"
+                        : "Sign In to Workspace →"}
+                    </span>
+                  )}
                 </button>
-              </form>
-            )}
+              </div>
+            </form>
+
+            {/* Reviewer / Demo 1-click entry */}
+            <button
+              type="button"
+              onClick={handleDemoEntry}
+              className="w-full mt-3 border border-[#EAE8E4] bg-white hover:bg-[#FAF9F6] active:scale-[0.99] text-[#686662] hover:text-gray-900 font-medium py-3 px-4 rounded-xl transition-all flex items-center justify-between text-xs sm:text-sm cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Sparkles size={15} className="text-[#C85228] shrink-0" />
+                <span>Explore Demo Workspace (Reviewer Access)</span>
+              </span>
+              <ArrowRight size={14} className="text-[#8C8985] shrink-0" />
+            </button>
+
+            <p className="text-[11px] text-[#8C8985] text-center mt-4 leading-relaxed">
+              Demo mode lets judges explore Sapi immediately without creating an account.
+            </p>
           </div>
         </div>
       </div>
@@ -835,7 +1195,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                       setProfile({
                         ...profile,
                         country: e.target.value,
-                        currency: selected?.currency || "USDC (Stellar)",
+                        currency: selected?.currency || "USDC (Solana Devnet)",
                       });
                     }}
                     className="w-full bg-white border border-[#EAE8E4] rounded-lg pl-10 pr-3.5 py-2.5 text-sm font-semibold text-gray-900 focus:outline-none focus:border-[#C85228]"
@@ -868,17 +1228,68 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#686662] mb-1.5">
-                  Stellar USDC Settlement Wallet (Optional)
+                  Solana USDC Settlement Wallet (Optional)
                 </label>
-                <div className="relative">
-                  <Wallet size={16} className="absolute left-3.5 top-3 text-[#8C8985]" />
-                  <input
-                    type="text"
-                    placeholder="GABCD... (Can also be configured in Settings)"
-                    value={profile.stellarAddress}
-                    onChange={(e) => setProfile({ ...profile, stellarAddress: e.target.value })}
-                    className="w-full bg-white border border-[#EAE8E4] rounded-lg pl-10 pr-3.5 py-2.5 text-sm font-mono text-gray-900 focus:outline-none focus:border-[#C85228]"
-                  />
+
+                <div className="space-y-2.5">
+                  {sanitizeSolanaAddress(profile.solanaWallet) ? (
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-[#EAF7EF] border border-emerald-200 text-xs text-[#1E8E4E]">
+                      <div className="flex items-center gap-2 min-w-0 font-medium">
+                        <Check size={14} className="shrink-0" />
+                        <span className="truncate font-mono">
+                          {sanitizeSolanaAddress(profile.solanaWallet).slice(0, 6)}...
+                          {sanitizeSolanaAddress(profile.solanaWallet).slice(-6)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setProfile({ ...profile, solanaWallet: "" })}
+                        className="text-[11px] font-semibold underline shrink-0 hover:opacity-80 cursor-pointer"
+                      >
+                        Change
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleConnectOnboardingWallet}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-[#EAE8E4] bg-white hover:bg-[#FAF9F6] text-xs font-semibold text-gray-800 transition-colors cursor-pointer"
+                    >
+                      <Wallet size={15} className="text-[#C85228]" />
+                      <span>
+                        {connected && publicKey
+                          ? "Use Connected Phantom / Solana Wallet"
+                          : "Connect Phantom / Solana Wallet"}
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => setShowManualOnboardingWallet((v) => !v)}
+                      className="text-[11px] font-medium text-[#686662] hover:text-[#C85228] underline cursor-pointer"
+                    >
+                      {showManualOnboardingWallet
+                        ? "Hide manual address input"
+                        : "Or paste address manually"}
+                    </button>
+                  </div>
+
+                  {showManualOnboardingWallet && (
+                    <div className="relative">
+                      <Wallet size={16} className="absolute left-3.5 top-3 text-[#8C8985]" />
+                      <input
+                        type="text"
+                        placeholder="Solana Devnet Base58 address"
+                        value={profile.solanaWallet}
+                        onChange={(e) =>
+                          setProfile({ ...profile, solanaWallet: e.target.value })
+                        }
+                        className="w-full bg-white border border-[#EAE8E4] rounded-lg pl-10 pr-3.5 py-2.5 text-sm font-mono text-gray-900 focus:outline-none focus:border-[#C85228]"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -931,15 +1342,17 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={item.name}
                   href={item.href}
-                  className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-200 ${item.active
+                  className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-200 ${
+                    item.active
                       ? "bg-[#FBECE5] text-[#C85228] font-semibold"
                       : "text-[#575450] hover:bg-[#F3F2EE] hover:text-gray-900 font-medium"
-                    }`}
+                  }`}
                 >
                   <IconComponent
                     size={18}
-                    className={`transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:-translate-y-0.5 group-hover:scale-110 ${item.active ? "text-[#C85228]" : "text-[#686662] group-hover:text-[#C85228]"
-                      }`}
+                    className={`transition-all duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] group-hover:-translate-y-0.5 group-hover:scale-110 ${
+                      item.active ? "text-[#C85228]" : "text-[#686662] group-hover:text-[#C85228]"
+                    }`}
                   />
                   <span>{item.name}</span>
                 </Link>
@@ -952,10 +1365,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <div className="space-y-1 mb-3">
             <Link
               href="/settings"
-              className={`group flex items-center gap-3 px-3 py-2.5 w-full text-left rounded-xl text-sm transition-all ${pathname.startsWith("/settings")
+              className={`group flex items-center gap-3 px-3 py-2.5 w-full text-left rounded-xl text-sm transition-all ${
+                pathname.startsWith("/settings")
                   ? "bg-[#FBECE5] text-[#C85228] font-semibold"
                   : "text-[#575450] hover:bg-[#F3F2EE] hover:text-gray-900 font-medium"
-                }`}
+              }`}
             >
               <Settings
                 size={18}
@@ -981,7 +1395,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 size={18}
                 className="transition-transform duration-300 group-hover:scale-110 group-hover:text-[#C85228]"
               />
-              <span>Help & Security</span>
+              <span>Help &amp; Security</span>
             </Link>
           </div>
 
@@ -1015,8 +1429,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               </div>
               <ChevronDown
                 size={15}
-                className={`text-[#686662] shrink-0 transition-transform duration-200 ${isProfileOpen ? "rotate-180" : ""
-                  }`}
+                className={`text-[#686662] shrink-0 transition-transform duration-200 ${
+                  isProfileOpen ? "rotate-180" : ""
+                }`}
               />
             </button>
 
@@ -1031,7 +1446,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   onClick={() => setIsProfileOpen(false)}
                   className="flex items-center gap-2.5 px-3.5 py-2 text-sm text-gray-700 hover:bg-[#FAF9F6] font-medium"
                 >
-                  <User size={15} /> Profile & Photo
+                  <User size={15} /> Profile &amp; Photo
                 </Link>
                 <Link
                   href="/settings?tab=workspace"
@@ -1070,7 +1485,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <header className="h-16 bg-[#FAF9F6] border-b border-[#EAE8E4] px-8 flex items-center justify-between shrink-0 relative transition-colors duration-200">
           <input
             type="text"
-            placeholder="Search invoices, clients, or tx hashes..."
+            placeholder="Search invoices, clients, or tx signatures..."
             className="w-80 bg-[#F3F2EE] border border-[#E5E4DF] rounded-xl px-3.5 py-2 text-sm text-gray-900 placeholder:text-[#686662] focus:outline-none focus:border-[#C85228] transition-all"
           />
 
@@ -1091,10 +1506,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     type="button"
                     onClick={() => handleSelectTheme(item.id)}
                     title={`${item.label} Theme`}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${isActive
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      isActive
                         ? "bg-white text-[#C85228] shadow-sm"
                         : "text-[#686662] hover:text-gray-900"
-                      }`}
+                    }`}
                   >
                     <Icon size={13} />
                     <span className="hidden sm:inline">{item.label}</span>
@@ -1135,8 +1551,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     {notifications.map((n) => (
                       <div
                         key={n.id}
-                        className={`px-4 py-3 flex items-start gap-3 ${n.unread ? "bg-[#FAF9F6]" : "bg-white"
-                          }`}
+                        className={`px-4 py-3 flex items-start gap-3 ${
+                          n.unread ? "bg-[#FAF9F6]" : "bg-white"
+                        }`}
                       >
                         <CheckCircle2 size={16} className="text-[#C85228] shrink-0 mt-0.5" />
                         <div>
@@ -1173,8 +1590,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 </span>
                 <ChevronDown
                   size={15}
-                  className={`text-[#686662] shrink-0 transition-transform duration-200 ${isWorkspaceOpen ? "rotate-180" : ""
-                    }`}
+                  className={`text-[#686662] shrink-0 transition-transform duration-200 ${
+                    isWorkspaceOpen ? "rotate-180" : ""
+                  }`}
                 />
               </button>
 
@@ -1197,8 +1615,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                           key={ws.id}
                           type="button"
                           onClick={() => handleSwitchWorkspace(ws.id)}
-                          className={`w-full px-4 py-2.5 flex items-center justify-between text-left transition-colors cursor-pointer ${isCurrent ? "bg-[#FBECE5]/40" : "hover:bg-[#FAF9F6]"
-                            }`}
+                          className={`w-full px-4 py-2.5 flex items-center justify-between text-left transition-colors cursor-pointer ${
+                            isCurrent ? "bg-[#FBECE5]/40" : "hover:bg-[#FAF9F6]"
+                          }`}
                         >
                           <div className="flex items-center gap-3 overflow-hidden">
                             {ws.logoUrl ? (
@@ -1209,10 +1628,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                               />
                             ) : (
                               <div
-                                className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs tracking-tight shrink-0 ${isCurrent
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs tracking-tight shrink-0 ${
+                                  isCurrent
                                     ? "bg-[#C85228] text-white"
                                     : "bg-[#F3F2EE] text-gray-700"
-                                  }`}
+                                }`}
                               >
                                 {getInitials(ws.name)}
                               </div>
@@ -1248,7 +1668,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                       onClick={() => setIsWorkspaceOpen(false)}
                       className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-gray-700 hover:bg-[#FAF9F6]"
                     >
-                      <Building2 size={14} /> Manage Brand Logos & Wallets
+                      <Building2 size={14} /> Manage Brand Logos &amp; Wallets
                     </Link>
                   </div>
                 </div>
@@ -1267,7 +1687,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               <div>
                 <h3 className="text-lg font-bold text-gray-900">Create New Workspace</h3>
                 <p className="text-xs text-[#686662]">
-                  Add a separate brand with its own logo, invoices, and Stellar wallet.
+                  Add a separate brand with its own logo, invoices, and Solana wallet.
                 </p>
               </div>
               <button
@@ -1337,11 +1757,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#686662] mb-1">
-                  Dedicated Stellar USDC Wallet (Optional)
+                  Dedicated Solana USDC Wallet (Optional)
                 </label>
                 <input
                   type="text"
-                  placeholder="GABCD... (Leave blank to set later)"
+                  placeholder="Solana Base58 public key (Leave blank to set later)"
                   value={newWsWallet}
                   onChange={(e) => setNewWsWallet(e.target.value)}
                   className="w-full bg-[#FAF9F6] border border-[#EAE8E4] rounded-xl px-3.5 py-2.5 text-sm font-mono text-gray-900 focus:outline-none focus:border-[#C85228]"
@@ -1360,7 +1780,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   type="submit"
                   className="px-5 py-2.5 rounded-xl bg-[#C85228] hover:bg-[#B0451F] text-white text-xs font-semibold cursor-pointer"
                 >
-                  Create & Switch Workspace
+                  Create &amp; Switch Workspace
                 </button>
               </div>
             </form>

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Copy, Check, Mail, ExternalLink, X, CheckCircle2 } from "lucide-react";
+import { formatInvoiceAmount } from "@/utils/format";
 
 interface SendInvoiceModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ interface SendInvoiceModalProps {
     client_email?: string | null;
     amount?: number;
     currency?: string;
+    usdc_amount?: number | null;
   };
   workspaceName?: string;
 }
@@ -38,11 +40,11 @@ export default function SendInvoiceModal({
 
   const payUrl = `${origin}/pay/${invoice.id}`;
   const clientEmail = invoice.client_email || "";
-  const brandName = workspaceName || "My Workspace";
+  const brandName = workspaceName || "Sapi Studio";
 
   const emailSubject = encodeURIComponent(`Invoice ${invoice.invoice_number} from ${brandName}`);
   const emailBody = encodeURIComponent(
-    `Hello,\n\nPlease find your invoice ${invoice.invoice_number} from ${brandName}.\n\nView and settle your invoice securely via Stellar USDC:\n${payUrl}\n\nThank you!`
+    `Hello,\n\nPlease find your invoice ${invoice.invoice_number} from ${brandName}.\n\nView and settle your invoice securely via Solana Devnet USDC:\n${payUrl}\n\nThank you!`
   );
   const mailtoLink = `mailto:${clientEmail}?subject=${emailSubject}&body=${emailBody}`;
 
@@ -66,7 +68,6 @@ export default function SendInvoiceModal({
         role="dialog"
         aria-modal="true"
       >
-        {/* Close Button */}
         <button
           type="button"
           onClick={onClose}
@@ -76,7 +77,6 @@ export default function SendInvoiceModal({
           <X className="w-5 h-5" />
         </button>
 
-        {/* Header Icon + Title */}
         <div className="flex items-center gap-3 mb-4">
           <div className="w-10 h-10 rounded-full bg-[#EAF7EF] flex items-center justify-center text-[#1E8E4E]">
             <CheckCircle2 className="w-5 h-5" />
@@ -91,7 +91,6 @@ export default function SendInvoiceModal({
           </div>
         </div>
 
-        {/* Invoice Summary Pill */}
         <div className="bg-[#FAF9F6] border border-[#EAE8E4] rounded-xl p-3 mb-5 flex items-center justify-between text-xs">
           <div>
             <span className="text-gray-500">Invoice:</span>{" "}
@@ -101,14 +100,12 @@ export default function SendInvoiceModal({
             <div>
               <span className="text-gray-500">Amount:</span>{" "}
               <span className="font-bold text-[#C85228]">
-                {invoice.currency === "USDC" ? "$" : "₦"}
-                {Number(invoice.amount).toLocaleString()}
+                {formatInvoiceAmount(invoice.amount, invoice.currency)}
               </span>
             </div>
           )}
         </div>
 
-        {/* Public Client Payment Link Box */}
         <div className="mb-5">
           <label className="block text-xs font-semibold uppercase tracking-wider text-[#8C8985] mb-1.5">
             Public Client Payment URL
@@ -140,11 +137,10 @@ export default function SendInvoiceModal({
             </button>
           </div>
           <p className="text-[11px] text-gray-400 mt-1">
-            Clients can view, verify on Stellar testnet, or pay via Paystack at this secure URL without logging in.
+            Clients can settle in USDC on Solana Devnet via Phantom or Solana Pay QR without logging in.
           </p>
         </div>
 
-        {/* Action Buttons */}
         <div className="space-y-2.5 pt-2 border-t border-[#EAE8E4]">
           <a
             href={mailtoLink}

@@ -4,6 +4,8 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AppShell from "@/components/AppShell";
+import { API_BASE } from "@/utils/api";
+import { formatInvoiceAmount, formatUsdc, toUsdcAmount } from "@/utils/format";
 
 interface ApiInvoice {
   id: number;
@@ -11,18 +13,10 @@ interface ApiInvoice {
   client_name: string;
   service_summary?: string;
   amount: number;
+  usdc_amount?: number | null;
   currency?: string;
   status: string;
   due_date: string;
-}
-
-const API_BASE = "http://127.0.0.1:8000";
-
-function formatFullNaira(val: number): string {
-  return `₦${Number(val || 0).toLocaleString("en-NG", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  })}`;
 }
 
 export default function InvoicesListPage() {
@@ -33,7 +27,6 @@ export default function InvoicesListPage() {
   const [statusFilter, setStatusFilter] = useState<string>("All");
   const [activeDropdown, setActiveDropdown] = useState<number | null>(null);
 
-  // Close dropdown on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (!(e.target as HTMLElement).closest("[data-action-menu]")) {
@@ -84,6 +77,14 @@ export default function InvoicesListPage() {
         <span className="bg-[#EAF7EF] text-[#1E8E4E] text-[11px] font-medium px-2.5 py-0.5 rounded-full inline-flex items-center gap-1.5">
           <span className="w-1.5 h-1.5 rounded-full bg-[#1E8E4E]" />
           Paid
+        </span>
+      );
+    }
+    if (s === "escrowed") {
+      return (
+        <span className="bg-[#FEF4E6] border border-amber-200 text-[#92400E] text-[11px] font-medium px-2.5 py-0.5 rounded-full inline-flex items-center gap-1.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+          Escrowed
         </span>
       );
     }
@@ -150,7 +151,6 @@ export default function InvoicesListPage() {
 
       {/* Main Table or Empty State */}
       {invoices.length === 0 ? (
-        /* Empty State */
         <div className="border-2 border-dashed border-[#E2E0D8] rounded-xl bg-white min-h-[420px] flex flex-col items-center justify-center text-center p-8">
           <div className="w-12 h-12 rounded-xl bg-[#F3F2EE] flex items-center justify-center text-gray-400 mb-3">
             <img
@@ -161,7 +161,7 @@ export default function InvoicesListPage() {
           </div>
           <h3 className="font-bold text-base text-gray-900">No invoices yet</h3>
           <p className="text-xs text-gray-500 max-w-sm mt-1 mb-5">
-            Create your first invoice and start getting paid on time. It only takes a minute.
+            Create your first invoice and start getting paid in Solana Devnet USDC.
           </p>
           <Link
             href="/invoices/new"
@@ -177,7 +177,6 @@ export default function InvoicesListPage() {
         </div>
       ) : (
         <div className="bg-white border border-[#EAE8E4] rounded-xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-          {/* Top bar inside table */}
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-bold text-gray-900">
               {invoices.length} Invoices
@@ -225,14 +224,13 @@ export default function InvoicesListPage() {
             </div>
           </div>
 
-          {/* Filter Pills */}
-          <div className="bg-[#F5F5F4] p-1 rounded-lg inline-flex gap-1 mb-4 text-xs">
-            {["All", "Paid", "Unpaid", "Overdue", "Draft"].map((tab) => (
+          <div className="bg-[#F5F5F4] p-1 rounded-lg inline-flex flex-wrap gap-1 mb-4 text-xs">
+            {["All", "Paid", "Escrowed", "Unpaid", "Overdue", "Draft"].map((tab) => (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setStatusFilter(tab)}
-                className={`px-3 py-1 rounded-md transition-all ${
+                className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
                   statusFilter === tab
                     ? "bg-white text-gray-900 font-medium shadow-2xs"
                     : "text-gray-500 hover:text-gray-900"
@@ -243,7 +241,6 @@ export default function InvoicesListPage() {
             ))}
           </div>
 
-          {/* Table Header */}
           <div className="bg-[#F5F5F4] px-5 py-2.5 grid grid-cols-12 items-center border border-[#EAE8E4] rounded-lg mb-2 text-xs text-[#8C8985] uppercase tracking-wider font-semibold">
             <div className="col-span-2">Invoice ID</div>
             <div className="col-span-3">Client</div>
@@ -253,7 +250,6 @@ export default function InvoicesListPage() {
             <div className="col-span-1 text-right">Actions</div>
           </div>
 
-          {/* Table Rows or Filter Empty */}
           {filteredInvoices.length === 0 ? (
             <div className="py-12 text-center text-gray-500 text-xs">
               No invoices match your current filter or search.
@@ -266,12 +262,10 @@ export default function InvoicesListPage() {
                   onClick={() => router.push(`/invoices/${inv.id}`)}
                   className="px-5 py-3 grid grid-cols-12 items-center hover:bg-[#FAF9F6] cursor-pointer transition-colors text-xs relative"
                 >
-                  {/* Invoice ID */}
                   <div className="col-span-2 text-sm text-gray-600 font-normal">
                     {inv.invoice_number || `INV-${String(inv.id).padStart(4, "0")}`}
                   </div>
 
-                  {/* Client Name & Service Summary */}
                   <div className="col-span-3 min-w-0 pr-2">
                     <p className="text-base font-bold text-gray-900 truncate">
                       {inv.client_name}
@@ -281,18 +275,21 @@ export default function InvoicesListPage() {
                     </p>
                   </div>
 
-                  {/* Amount */}
-                  <div className="col-span-2 text-base font-bold text-gray-900">
-                    {formatFullNaira(inv.amount)}
+                  <div className="col-span-2 tabular-nums">
+                    <p className="text-base font-bold text-gray-900">
+                      {formatInvoiceAmount(inv.amount, inv.currency)}
+                    </p>
+                    {inv.currency?.toUpperCase() === "NGN" && (
+                      <p className="text-[11px] text-gray-400">
+                        ≈ {formatUsdc(toUsdcAmount(inv.amount, inv.currency, inv.usdc_amount))}
+                      </p>
+                    )}
                   </div>
 
-                  {/* Status */}
                   <div className="col-span-2">{renderStatusPill(inv.status)}</div>
 
-                  {/* Due Date */}
-                  <div className="col-span-2 text-sm text-gray-600">{inv.due_date}</div>
+                  <div className="col-span-2 text-sm text-gray-600 tabular-nums">{inv.due_date}</div>
 
-                  {/* Actions */}
                   <div
                     className="col-span-1 text-right flex justify-end relative"
                     data-action-menu
@@ -313,11 +310,10 @@ export default function InvoicesListPage() {
                       />
                     </button>
 
-                    {/* Absolute Positioned Dropdown */}
                     {activeDropdown === inv.id && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute bg-white shadow-lg rounded-xl border border-[#EAE8E4] py-1 z-10 w-32 right-0 mt-2 text-left top-full"
+                        className="absolute bg-white shadow-lg rounded-xl border border-[#EAE8E4] py-1 z-10 w-36 right-0 mt-2 text-left top-full"
                       >
                         <button
                           type="button"
@@ -329,39 +325,25 @@ export default function InvoicesListPage() {
                         >
                           <img
                             src="/icons/edit.svg"
-                            className="w-3.5 h-3.5 transition-transform duration-200 hover:scale-110"
-                            alt="Edit"
+                            className="w-3.5 h-3.5"
+                            alt="View"
                           />
-                          <span>Edit</span>
+                          <span>View Invoice</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => {
                             setActiveDropdown(null);
+                            router.push(`/pay/${inv.id}`);
                           }}
-                          className="w-full px-4 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 flex items-center gap-2 transition-colors"
+                          className="w-full px-4 py-2 text-xs font-medium text-[#C85228] hover:bg-gray-50 flex items-center gap-2 transition-colors"
                         >
                           <img
                             src="/icons/copy.svg"
-                            className="w-3.5 h-3.5 transition-transform duration-200 hover:scale-110"
-                            alt="Duplicate"
+                            className="w-3.5 h-3.5"
+                            alt="Pay link"
                           />
-                          <span>Duplicate</span>
-                        </button>
-                        <div className="border-t border-[#EAE8E4] my-1" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveDropdown(null);
-                          }}
-                          className="w-full px-4 py-2 text-xs font-medium text-red-600 hover:bg-red-50 flex items-center gap-2 transition-colors"
-                        >
-                          <img
-                            src="/icons/trash.svg"
-                            className="w-3.5 h-3.5 transition-transform duration-200 hover:scale-110"
-                            alt="Delete"
-                          />
-                          <span>Delete</span>
+                          <span>Checkout Link</span>
                         </button>
                       </div>
                     )}
@@ -371,7 +353,6 @@ export default function InvoicesListPage() {
             </div>
           )}
 
-          {/* Bottom Pagination Bar */}
           {filteredInvoices.length > 0 && (
             <div className="flex items-center justify-between pt-4 mt-2 border-t border-[#EAE8E4] text-xs text-gray-400">
               <span>
@@ -386,7 +367,7 @@ export default function InvoicesListPage() {
                 >
                   <img
                     src="/icons/chevron-left.svg"
-                    className="w-4 h-4 transition-transform duration-200 hover:scale-110 opacity-40"
+                    className="w-4 h-4 opacity-40"
                     alt="Previous"
                   />
                 </button>
@@ -401,7 +382,7 @@ export default function InvoicesListPage() {
                 >
                   <img
                     src="/icons/chevron-right.svg"
-                    className="w-4 h-4 transition-transform duration-200 hover:scale-110 opacity-40"
+                    className="w-4 h-4 opacity-40"
                     alt="Next"
                   />
                 </button>

@@ -1,142 +1,314 @@
 @import "tailwindcss";
 
 :root {
-  --sapi-bg: #FAF9F6;
-  --sapi-surface: #FFFFFF;
-  --sapi-recessed: #F5F5F4;
-  --sapi-subtle: #F3F2EE;
-  --sapi-border: #EAE8E4;
-  --sapi-border-strong: #E5E4DF;
-  --sapi-text-primary: #141312;
-  --sapi-text-secondary: #575450;
+  --sapi-bg: #faf9f6;
+  --sapi-surface: #ffffff;
+  --sapi-surface-subtle: #f5f4f0;
+  --sapi-border: #eae8e4;
+  --sapi-text: #111827;
   --sapi-text-muted: #686662;
-  --sapi-accent: #C85228;
-  --sapi-accent-soft: #FBECE5;
-  color-scheme: light;
+  --sapi-accent: #c85228;
+  --sapi-accent-hover: #b04620;
 }
 
 html.dark {
-  --sapi-bg: #0F0E0D;
+  --sapi-bg: #0f0e0d;
   --sapi-surface: #171614;
-  --sapi-recessed: #1E1C1A;
-  --sapi-subtle: #22201D;
-  --sapi-border: #2A2724;
-  --sapi-border-strong: #36322E;
-  --sapi-text-primary: #F5F3F0;
-  --sapi-text-secondary: #B5B0AA;
-  --sapi-text-muted: #8C8680;
-  --sapi-accent: #E06338;
-  --sapi-accent-soft: rgba(200, 82, 40, 0.16);
-  color-scheme: dark;
+  --sapi-surface-subtle: #1e1c19;
+  --sapi-border: #262421;
+  --sapi-text: #f3f1ed;
+  --sapi-text-muted: #9c9891;
 }
 
 body {
   background-color: var(--sapi-bg);
-  color: var(--sapi-text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  margin: 0;
-  padding: 0;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  color: var(--sapi-text);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d6d3cd;
+  border-radius: 9999px;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #33302c;
 }
 
 /* ==========================================================================
-   GLOBAL OBSIDIAN DARK MODE OVERRIDES (Covers Dashboard, Invoices, Clients)
+   Obsidian Dark Mode Surface & Contrast Parity
+   Ensures zero bright-white surfaces, pastel card leaks, or unreadable badges.
    ========================================================================== */
 
-/* 1. Primary Canvas & App Backgrounds */
-html.dark [class*="bg-[#FAF9F6]"] {
-  background-color: var(--sapi-bg) !important;
+html.dark body {
+  background-color: #0f0e0d;
+  color: #f3f1ed;
 }
 
-/* 2. Elevated Cards, Tables, Modals & Dropdowns */
+/* Base surfaces */
+html.dark .bg-\[\#FAF9F6\],
+html.dark .bg-\[\#FAF9F7\] {
+  background-color: #0f0e0d !important;
+}
+
 html.dark .bg-white {
-  background-color: var(--sapi-surface) !important;
-  color: var(--sapi-text-primary) !important;
+  background-color: #171614 !important;
 }
 
-/* 3. Recessed Wells, Search Bars & Secondary Containers */
-html.dark [class*="bg-[#F5F5F4]"],
-html.dark [class*="bg-[#F3F2EE]"],
+html.dark .bg-white\/95,
+html.dark .bg-white\/90,
+html.dark .bg-white\/80 {
+  background-color: rgba(23, 22, 20, 0.92) !important;
+}
+
+html.dark .bg-\[\#FBFBF9\],
+html.dark .bg-\[\#FBFBFA\],
+html.dark .bg-\[\#F9F8F6\],
+html.dark .bg-\[\#F7F6F3\],
+html.dark .bg-\[\#F5F5F4\],
+html.dark .bg-\[\#F5F4F0\],
+html.dark .bg-\[\#F3F2EE\],
+html.dark .bg-\[\#EFECE6\],
+html.dark .bg-stone-50,
+html.dark .bg-stone-100,
 html.dark .bg-gray-50,
 html.dark .bg-gray-100 {
-  background-color: var(--sapi-recessed) !important;
-  color: var(--sapi-text-primary) !important;
+  background-color: #1e1c19 !important;
 }
 
-/* 4. Active Terracotta States & Avatar Badges */
-html.dark [class*="bg-[#FBECE5]"] {
-  background-color: rgba(200, 82, 40, 0.16) !important;
-  color: #F27449 !important;
-}
-
-html.dark [class*="bg-[#FADCD0]"] {
-  background-color: rgba(200, 82, 40, 0.24) !important;
-  color: #FF8B64 !important;
-}
-
-/* 5. Interactive Hover Surfaces */
+html.dark .hover\:bg-\[\#FAF9F6\]:hover,
+html.dark .hover\:bg-\[\#F5F5F4\]:hover,
+html.dark .hover\:bg-\[\#F5F4F0\]:hover,
 html.dark .hover\:bg-gray-50:hover,
 html.dark .hover\:bg-gray-100:hover,
-html.dark [class*="hover:bg-[#FAF9F6]"]:hover,
-html.dark [class*="hover:bg-[#F3F2EE]"]:hover,
-html.dark [class*="hover:bg-[#EAE8E4]"]:hover {
-  background-color: #252320 !important;
+html.dark .hover\:bg-stone-50:hover {
+  background-color: #24211d !important;
 }
 
-/* 6. Hairline Borders & Dividers */
-html.dark [class*="border-[#EAE8E4]"],
-html.dark [class*="border-[#E5E4DF]"],
+/* Borders */
+html.dark .border-\[\#EAE8E4\],
+html.dark .border-\[\#E5E3DE\],
+html.dark .border-\[\#D6D3CD\],
 html.dark .border-gray-100,
-html.dark .border-gray-200 {
-  border-color: var(--sapi-border) !important;
+html.dark .border-gray-200,
+html.dark .border-stone-200 {
+  border-color: #262421 !important;
 }
 
-html.dark [class*="divide-[#EAE8E4]"]> :not([hidden])~ :not([hidden]) {
-  border-color: var(--sapi-border) !important;
+html.dark .divide-\[\#EAE8E4\] > :not(:last-child),
+html.dark .divide-gray-100 > :not(:last-child),
+html.dark .divide-gray-200 > :not(:last-child) {
+  border-color: #262421 !important;
 }
 
-/* 7. Typography Hierarchy */
+/* Text hierarchy */
 html.dark .text-gray-900,
 html.dark .text-gray-800,
-html.dark .text-gray-700 {
-  color: var(--sapi-text-primary) !important;
+html.dark .text-\[\#111827\],
+html.dark .text-\[\#1C1917\],
+html.dark .text-\[\#0F172A\],
+html.dark .text-stone-900 {
+  color: #f3f1ed !important;
+}
+
+html.dark .text-gray-700,
+html.dark .text-stone-700 {
+  color: #d6d3cd !important;
 }
 
 html.dark .text-gray-600,
-html.dark [class*="text-[#575450]"] {
-  color: var(--sapi-text-secondary) !important;
-}
-
 html.dark .text-gray-500,
-html.dark .text-gray-400,
-html.dark [class*="text-[#686662]"],
-html.dark [class*="text-[#8C8985]"] {
-  color: var(--sapi-text-muted) !important;
+html.dark .text-\[\#686662\],
+html.dark .text-\[\#8C8985\],
+html.dark .text-stone-600,
+html.dark .text-stone-500 {
+  color: #9c9891 !important;
 }
 
-/* 8. Form Inputs, Selects & Textareas */
-html.dark input:not([type="checkbox"]):not([type="radio"]),
+html.dark .text-gray-400 {
+  color: #78746e !important;
+}
+
+/* Inputs & placeholders */
+html.dark input,
 html.dark select,
 html.dark textarea {
-  background-color: #131210 !important;
-  color: var(--sapi-text-primary) !important;
-  border-color: var(--sapi-border-strong) !important;
-}
-
-html.dark input:disabled,
-html.dark select:disabled {
-  background-color: #1A1816 !important;
-  color: #6E6A64 !important;
-  border-color: #262320 !important;
+  color: #f3f1ed;
 }
 
 html.dark input::placeholder,
 html.dark textarea::placeholder {
-  color: #6E6A64 !important;
+  color: #6b6761;
 }
 
-html.dark input:focus,
-html.dark select:focus,
-html.dark textarea:focus {
-  border-color: #E06338 !important;
+/* Semantic Status & Pastel Banners in Obsidian Dark Mode */
+html.dark .bg-\[\#EAF7EF\],
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/70,
+html.dark .bg-green-50 {
+  background-color: rgba(16, 185, 129, 0.12) !important;
+}
+html.dark .border-emerald-200,
+html.dark .border-emerald-100,
+html.dark .border-green-200 {
+  border-color: rgba(16, 185, 129, 0.28) !important;
+}
+html.dark .text-emerald-900,
+html.dark .text-emerald-800,
+html.dark .text-emerald-700,
+html.dark .text-\[\#14532D\],
+html.dark .text-\[\#166534\],
+html.dark .text-green-800,
+html.dark .text-green-700 {
+  color: #6ee7b7 !important;
+}
+
+html.dark .bg-\[\#FEF4E6\],
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/70,
+html.dark .bg-orange-50 {
+  background-color: rgba(245, 158, 11, 0.12) !important;
+}
+html.dark .border-amber-200,
+html.dark .border-amber-100,
+html.dark .border-orange-200 {
+  border-color: rgba(245, 158, 11, 0.28) !important;
+}
+html.dark .text-amber-900,
+html.dark .text-amber-800,
+html.dark .text-amber-700,
+html.dark .text-\[\#92400E\] {
+  color: #fcd34d !important;
+}
+
+html.dark .bg-\[\#EEEDF5\],
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-50\/70,
+html.dark .bg-blue-50 {
+  background-color: rgba(99, 102, 241, 0.14) !important;
+}
+html.dark .border-indigo-200,
+html.dark .border-indigo-100,
+html.dark .border-blue-200 {
+  border-color: rgba(99, 102, 241, 0.3) !important;
+}
+html.dark .text-indigo-900,
+html.dark .text-indigo-800,
+html.dark .text-indigo-700,
+html.dark .text-blue-800,
+html.dark .text-blue-700 {
+  color: #a5b4fc !important;
+}
+
+html.dark .bg-\[\#FDECEC\],
+html.dark .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.12) !important;
+}
+html.dark .border-red-200,
+html.dark .border-red-100 {
+  border-color: rgba(239, 68, 68, 0.28) !important;
+}
+html.dark .text-red-900,
+html.dark .text-red-800,
+html.dark .text-red-700,
+html.dark .text-\[\#991B1B\] {
+  color: #fca5a5 !important;
+}
+
+/* Terracotta subtle tint */
+html.dark .bg-\[\#C85228\]\/10,
+html.dark .bg-\[\#FEF2EE\] {
+  background-color: rgba(200, 82, 40, 0.14) !important;
+}
+
+/* ==========================================================================
+   Solana Wallet Adapter Polish
+   ========================================================================== */
+
+.wallet-adapter-button-trigger {
+  background-color: #171614 !important;
+  color: #faf9f6 !important;
+  border: 1px solid #2a2723 !important;
+  border-radius: 0.625rem !important;
+  font-family: inherit !important;
+  font-size: 0.8125rem !important;
+  font-weight: 600 !important;
+  height: 2.375rem !important;
+  padding: 0 0.875rem !important;
+  transition: all 150ms ease !important;
+}
+
+.wallet-adapter-button-trigger:hover {
+  background-color: #262421 !important;
+}
+
+html.dark .wallet-adapter-button-trigger {
+  background-color: #24211d !important;
+  color: #f3f1ed !important;
+  border-color: #36322d !important;
+}
+
+html.dark .wallet-adapter-button-trigger:hover {
+  background-color: #2f2b26 !important;
+}
+
+.wallet-adapter-modal-wrapper {
+  background: #ffffff !important;
+  color: #111827 !important;
+  border: 1px solid #eae8e4 !important;
+  border-radius: 1rem !important;
+  font-family: inherit !important;
+}
+
+.wallet-adapter-modal-title {
+  color: #111827 !important;
+  font-weight: 600 !important;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button {
+  color: #111827 !important;
+  border-radius: 0.75rem !important;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button:hover {
+  background-color: #f5f4f0 !important;
+}
+
+html.dark .wallet-adapter-modal-wrapper {
+  background: #171614 !important;
+  color: #f3f1ed !important;
+  border-color: #262421 !important;
+}
+
+html.dark .wallet-adapter-modal-title {
+  color: #f3f1ed !important;
+}
+
+html.dark .wallet-adapter-modal-list .wallet-adapter-button {
+  color: #f3f1ed !important;
+}
+
+html.dark .wallet-adapter-modal-list .wallet-adapter-button:hover {
+  background-color: #24211d !important;
+}
+
+html.dark .wallet-adapter-modal-button-close {
+  background-color: #24211d !important;
+  color: #9c9891 !important;
 }

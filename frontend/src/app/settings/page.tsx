@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useWallet } from "@solana/wallet-adapter-react";
+import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import AppShell, {
   UserProfileData,
   WorkspaceItem,
@@ -8,7 +10,10 @@ import AppShell, {
   applyThemeToDOM,
   normalizeProfile,
   compressImageFile,
+  sanitizeSolanaAddress,
 } from "@/components/AppShell";
+import { SolanaWalletButton } from "@/components/SolanaProvider";
+import { isValidSolanaAddress } from "@/utils/solanaPay";
 import {
   User,
   Building2,
@@ -29,6 +34,7 @@ import {
   Trash2,
   Camera,
   Upload,
+  AlertCircle,
 } from "lucide-react";
 
 const COUNTRIES = [
@@ -45,15 +51,19 @@ const COUNTRIES = [
 ];
 
 export default function SettingsPage() {
+  const { publicKey, connected } = useWallet();
+  const { setVisible } = useWalletModal();
+
   const [activeTab, setActiveTab] = useState<
     "profile" | "workspace" | "appearance" | "notifications" | "security"
   >("profile");
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [isEditingWorkspace, setIsEditingWorkspace] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const [pendingAutoFill, setPendingAutoFill] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>("light");
 
-  // New Workspace inline form state inside Settings
   const [showAddWorkspace, setShowAddWorkspace] = useState(false);
   const [newBrandName, setNewBrandName] = useState("");
   const [newBrandCategory, setNewBrandCategory] = useState("Product & Engineering");
@@ -67,8 +77,8 @@ export default function SettingsPage() {
       title: "",
       country: "Nigeria",
       workspaceName: "",
-      stellarAddress: "",
-      currency: "USDC (Stellar)",
+      solanaWallet: "",
+      currency: "USDC (Solana Devnet)",
       onboarded: true,
     })
   );
@@ -79,7 +89,7 @@ export default function SettingsPage() {
     invoicePaid: true,
     clientViewed: true,
     weeklyDigest: false,
-    stellarNetworkAlerts: true,
+    solanaNetworkAlerts: true,
   });
 
   const reloadProfile = () => {
@@ -88,7 +98,9 @@ export default function SettingsPage() {
       (activeEmail && localStorage.getItem(`sapi_profile_${activeEmail}`)) ||
       localStorage.getItem("sapi_user_profile");
     if (saved) {
-      setProfile(normalizeProfile(JSON.parse(saved), activeEmail));
+      try {
+        setProfile(normalizeProfile(JSON.parse(saved), activeEmail));
+      } catch {}
     }
   };
 
@@ -97,7 +109,17 @@ export default function SettingsPage() {
 
     const savedNotifs = localStorage.getItem("sapi_notif_prefs");
     if (savedNotifs) {
-      setNotifPrefs(JSON.parse(savedNotifs));
+      try {
+        const parsed = JSON.parse(savedNotifs);
+        setNotifPrefs({
+          invoicePaid: Boolean(parsed.invoicePaid ?? true),
+          clientViewed: Boolean(parsed.clientViewed ?? true),
+          weeklyDigest: Boolean(parsed.weeklyDigest ?? false),
+          solanaNetworkAlerts: Boolean(
+            parsed.solanaNetworkAlerts ?? parsed.stellarNetworkAlerts ?? true
+          ),
+        });
+      } catch {}
     }
 
     const savedTheme = (localStorage.getItem("sapi_theme") as ThemeMode) || "light";
@@ -137,26 +159,73 @@ export default function SettingsPage() {
     const cleanEmail = nextProfile.email.toLowerCase().trim();
     const normalized = normalizeProfile(nextProfile, cleanEmail);
     setProfile(normalized);
-    localStorage.setItem(`sapi_profile_${cleanEmail}`, JSON.stringify(normalized));
+    if (cleanEmail) {
+      localStorage.setItem(`sapi_profile_${cleanEmail}`, JSON.stringify(normalized));
+    }
     localStorage.setItem("sapi_user_profile", JSON.stringify(normalized));
     window.dispatchEvent(new Event("sapi_profile_updated"));
     triggerToast();
   };
 
+  const applyConnectedWalletToWorkspace = (walletAddress: string) => {
+    setWalletError(null);
+    const updatedWorkspaces = workspaceList.map((ws) =>
+      ws.id === profile.activeWorkspaceId
+        ? { ...ws, solanaWallet: walletAddress }
+        : ws
+    );
+    persistProfile({
+      ...profile,
+      solanaWallet: walletAddress,
+      workspaces: updatedWorkspaces,
+    });
+  };
+
+  useEffect(() => {
+    if (pendingAutoFill && connected && publicKey) {
+      setPendingAutoFill(false);
+      applyConnectedWalletToWorkspace(publicKey.toBase58());
+    }
+  }, [pendingAutoFill, connected, publicKey]);
+
+  const handleConnectAndAutoFill = () => {
+    if (connected && publicKey) {
+      applyConnectedWalletToWorkspace(publicKey.toBase58());
+      return;
+    }
+    setPendingAutoFill(true);
+    setVisible(true);
+  };
+
   const saveProfileChanges = (e: React.FormEvent) => {
     e.preventDefault();
+    setWalletError(null);
+
+    const rawWallet = profile.solanaWallet.trim();
+    if (rawWallet && !isValidSolanaAddress(rawWallet)) {
+      setWalletError(
+        "Please enter a valid Solana Devnet Base58 wallet address (32-44 characters), or leave blank."
+      );
+      return;
+    }
+
+    const cleanWallet = sanitizeSolanaAddress(rawWallet);
     const updatedWorkspaces = workspaceList.map((ws) =>
       ws.id === profile.activeWorkspaceId
         ? {
-          ...ws,
-          name: profile.workspaceName,
-          logoUrl: profile.workspaceLogo || ws.logoUrl || "",
-          stellarAddress: profile.stellarAddress,
-          currency: profile.currency,
-        }
+            ...ws,
+            name: profile.workspaceName,
+            logoUrl: profile.workspaceLogo || ws.logoUrl || "",
+            solanaWallet: cleanWallet,
+            currency: profile.currency,
+          }
         : ws
     );
-    persistProfile({ ...profile, workspaces: updatedWorkspaces });
+    persistProfile({
+      ...profile,
+      solanaWallet: cleanWallet,
+      workspaces: updatedWorkspaces,
+    });
     setIsEditingProfile(false);
     setIsEditingWorkspace(false);
   };
@@ -168,7 +237,9 @@ export default function SettingsPage() {
     persistProfile({ ...profile, avatarUrl: dataUrl });
   };
 
-  const handleActiveWorkspaceLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleActiveWorkspaceLogoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const dataUrl = await compressImageFile(file, 180);
@@ -183,25 +254,36 @@ export default function SettingsPage() {
   };
 
   const handleSelectWorkspace = (ws: WorkspaceItem) => {
+    setWalletError(null);
     persistProfile({
       ...profile,
       activeWorkspaceId: ws.id,
       workspaceName: ws.name,
       workspaceLogo: ws.logoUrl || "",
-      stellarAddress: ws.stellarAddress,
+      solanaWallet: sanitizeSolanaAddress(ws.solanaWallet),
       currency: ws.currency,
     });
   };
 
   const handleAddWorkspaceInSettings = (e: React.FormEvent) => {
     e.preventDefault();
+    setWalletError(null);
     if (!newBrandName.trim()) return;
+
+    const rawWallet = newBrandWallet.trim();
+    if (rawWallet && !isValidSolanaAddress(rawWallet)) {
+      setWalletError(
+        "New workspace Solana wallet must be a valid Base58 public key."
+      );
+      return;
+    }
+
     const created: WorkspaceItem = {
       id: `ws_${Date.now()}`,
       name: newBrandName.trim(),
       category: newBrandCategory.trim() || "General",
-      stellarAddress: newBrandWallet.trim(),
-      currency: profile.currency || "USDC (Stellar)",
+      solanaWallet: sanitizeSolanaAddress(rawWallet),
+      currency: profile.currency || "USDC (Solana Devnet)",
       logoUrl: newBrandLogo,
     };
     persistProfile({
@@ -209,7 +291,7 @@ export default function SettingsPage() {
       activeWorkspaceId: created.id,
       workspaceName: created.name,
       workspaceLogo: created.logoUrl || "",
-      stellarAddress: created.stellarAddress,
+      solanaWallet: created.solanaWallet,
       workspaces: [...workspaceList, created],
     });
     setNewBrandName("");
@@ -230,7 +312,7 @@ export default function SettingsPage() {
       activeWorkspaceId: nextActive.id,
       workspaceName: nextActive.name,
       workspaceLogo: nextActive.logoUrl || "",
-      stellarAddress: nextActive.stellarAddress,
+      solanaWallet: sanitizeSolanaAddress(nextActive.solanaWallet),
       currency: nextActive.currency,
       workspaces: remaining,
     });
@@ -264,7 +346,7 @@ export default function SettingsPage() {
 
   const tabs = [
     { id: "profile", label: "My Profile & Photo", icon: User },
-    { id: "workspace", label: "Workspaces & Logos", icon: Building2 },
+    { id: "workspace", label: "Workspaces & Solana Wallet", icon: Building2 },
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "notifications", label: "Notifications", icon: Bell },
     { id: "security", label: "Security & Access", icon: Shield },
@@ -277,7 +359,7 @@ export default function SettingsPage() {
           <div>
             <h1 className="text-2xl font-bold text-gray-900">Settings</h1>
             <p className="text-sm text-[#686662] mt-1">
-              Manage your personal avatar, country of residence, brand logos, and Stellar wallets.
+              Manage your personal avatar, country of residence, brand logos, and Solana payout wallets.
             </p>
           </div>
           {savedToast && (
@@ -297,10 +379,11 @@ export default function SettingsPage() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm transition-all text-left cursor-pointer ${isActive
+                  className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm transition-all text-left cursor-pointer ${
+                    isActive
                       ? "bg-white border border-[#EAE8E4] shadow-sm text-[#C85228] font-bold"
                       : "text-[#575450] hover:bg-[#F3F2EE] hover:text-gray-900 font-medium"
-                    }`}
+                  }`}
                 >
                   <Icon size={17} />
                   <span>{tab.label}</span>
@@ -314,7 +397,6 @@ export default function SettingsPage() {
             {/* TAB 1: PROFILE, PHOTO & COUNTRY */}
             {activeTab === "profile" && (
               <div className="bg-white border border-[#EAE8E4] rounded-2xl p-6 shadow-sm space-y-6">
-                {/* Functional Profile Picture Uploader */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[#EAE8E4]">
                   <div className="flex items-center gap-4">
                     {profile.avatarUrl ? (
@@ -406,7 +488,7 @@ export default function SettingsPage() {
 
                       <div>
                         <label className="block text-xs font-semibold uppercase tracking-wider text-[#686662] mb-1">
-                          Authr Account Email
+                          Account Email
                         </label>
                         <input
                           type="email"
@@ -452,10 +534,9 @@ export default function SettingsPage() {
               </div>
             )}
 
-            {/* TAB 2: MULTI-WORKSPACE MANAGER, BRAND LOGOS & STELLAR WALLETS */}
+            {/* TAB 2: MULTI-WORKSPACE MANAGER, BRAND LOGOS & SOLANA WALLETS */}
             {activeTab === "workspace" && (
               <div className="space-y-6">
-                {/* Multi-Workspace Switcher Card */}
                 <div className="bg-white border border-[#EAE8E4] rounded-2xl p-6 shadow-sm">
                   <div className="flex items-center justify-between pb-4 border-b border-[#EAE8E4]">
                     <div>
@@ -463,7 +544,7 @@ export default function SettingsPage() {
                         Your Brand Workspaces ({workspaceList.length})
                       </h2>
                       <p className="text-xs text-[#686662] mt-0.5">
-                        Click any workspace to switch to it, or create a new brand with its own logo.
+                        Click any workspace to switch to it, or create a new brand with its own logo and Solana wallet.
                       </p>
                     </div>
                     <button
@@ -521,7 +602,7 @@ export default function SettingsPage() {
                       </div>
                       <input
                         type="text"
-                        placeholder="Stellar USDC Wallet Address (G...)"
+                        placeholder="Solana USDC Wallet Address (Base58 public key)"
                         value={newBrandWallet}
                         onChange={(e) => setNewBrandWallet(e.target.value)}
                         className="w-full bg-white border border-[#EAE8E4] rounded-lg px-3 py-2 text-sm font-mono text-gray-900"
@@ -538,7 +619,7 @@ export default function SettingsPage() {
                           type="submit"
                           className="px-4 py-1.5 rounded-lg bg-[#C85228] text-white text-xs font-semibold cursor-pointer"
                         >
-                          Create & Activate
+                          Create &amp; Activate
                         </button>
                       </div>
                     </form>
@@ -551,10 +632,11 @@ export default function SettingsPage() {
                         <div
                           key={ws.id}
                           onClick={() => handleSelectWorkspace(ws)}
-                          className={`cursor-pointer p-4 rounded-xl border-2 transition-all flex items-start justify-between ${isActive
+                          className={`cursor-pointer p-4 rounded-xl border-2 transition-all flex items-start justify-between ${
+                            isActive
                               ? "border-[#C85228] bg-[#FBECE5]/20"
                               : "border-[#EAE8E4] hover:border-gray-300"
-                            }`}
+                          }`}
                         >
                           <div className="flex items-start gap-3 overflow-hidden">
                             {ws.logoUrl ? (
@@ -581,9 +663,9 @@ export default function SettingsPage() {
                               </div>
                               <p className="text-xs text-[#686662] mt-0.5 truncate">{ws.category}</p>
                               <p className="text-[11px] font-mono text-[#8C8985] mt-1.5 truncate">
-                                {ws.stellarAddress
-                                  ? `${ws.stellarAddress.slice(0, 8)}...${ws.stellarAddress.slice(-4)}`
-                                  : "No Stellar wallet set"}
+                                {ws.solanaWallet
+                                  ? `${ws.solanaWallet.slice(0, 6)}...${ws.solanaWallet.slice(-4)}`
+                                  : "No Solana wallet set"}
                               </p>
                             </div>
                           </div>
@@ -607,7 +689,7 @@ export default function SettingsPage() {
                   </div>
                 </div>
 
-                {/* Active Workspace Logo & Configuration Card */}
+                {/* Active Workspace Logo & Solana Wallet Binding Card */}
                 <div className="bg-white border border-[#EAE8E4] rounded-2xl p-6 shadow-sm space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[#EAE8E4]">
                     <div className="flex items-center gap-4">
@@ -672,6 +754,13 @@ export default function SettingsPage() {
                     )}
                   </div>
 
+                  {walletError && (
+                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+                      <AlertCircle size={15} className="shrink-0" />
+                      <span>{walletError}</span>
+                    </div>
+                  )}
+
                   <form onSubmit={saveProfileChanges} className="space-y-4">
                     <div className="bg-[#F5F5F4] p-5 rounded-xl border border-[#E5E4DF] space-y-4">
                       <div>
@@ -688,22 +777,44 @@ export default function SettingsPage() {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-semibold uppercase tracking-wider text-[#686662] mb-1">
-                          Stellar USDC Receiving Wallet Address
-                        </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                          <label className="block text-xs font-semibold uppercase tracking-wider text-[#686662]">
+                            Solana Payout Wallet (Devnet USDC)
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleConnectAndAutoFill}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C85228] hover:bg-[#B0451F] text-white text-xs font-semibold transition-colors cursor-pointer"
+                            >
+                              <Wallet size={13} />
+                              <span>
+                                {connected && publicKey
+                                  ? "Auto-Fill Connected Wallet"
+                                  : "Connect Wallet & Auto-Fill"}
+                              </span>
+                            </button>
+                            <SolanaWalletButton />
+                          </div>
+                        </div>
+
                         <div className="relative">
                           <Wallet size={16} className="absolute left-3.5 top-3 text-[#686662]" />
                           <input
                             type="text"
                             disabled={!isEditingWorkspace}
-                            placeholder="G..."
-                            value={profile.stellarAddress}
-                            onChange={(e) =>
-                              setProfile({ ...profile, stellarAddress: e.target.value })
-                            }
+                            placeholder="Solana Base58 public key (e.g. 7xKX...)"
+                            value={profile.solanaWallet}
+                            onChange={(e) => {
+                              setWalletError(null);
+                              setProfile({ ...profile, solanaWallet: e.target.value });
+                            }}
                             className="w-full bg-white disabled:bg-[#FAF9F6] border border-[#EAE8E4] rounded-lg pl-10 pr-3.5 py-2.5 text-sm font-mono text-gray-900 focus:outline-none focus:border-[#C85228]"
                           />
                         </div>
+                        <p className="text-[11px] text-[#686662] mt-1.5">
+                          All new invoices created in this workspace will route Solana Devnet USDC directly to this address.
+                        </p>
                       </div>
 
                       <div>
@@ -716,9 +827,8 @@ export default function SettingsPage() {
                           onChange={(e) => setProfile({ ...profile, currency: e.target.value })}
                           className="w-full bg-white disabled:bg-[#FAF9F6] border border-[#EAE8E4] rounded-lg px-3.5 py-2.5 text-sm font-semibold text-gray-900 focus:outline-none focus:border-[#C85228]"
                         >
-                          <option value="USDC (Stellar)">USDC on Stellar Network</option>
-                          <option value="XLM (Stellar)">Native XLM on Stellar</option>
-                          <option value="USDC (Stellar) / NGN">USDC / NGN (Hybrid)</option>
+                          <option value="USDC (Solana Devnet)">USDC (Solana Devnet)</option>
+                          <option value="USDC / NGN Display">USDC / NGN Display</option>
                         </select>
                       </div>
                     </div>
@@ -727,7 +837,10 @@ export default function SettingsPage() {
                       <div className="flex justify-end gap-3 pt-2">
                         <button
                           type="button"
-                          onClick={() => setIsEditingWorkspace(false)}
+                          onClick={() => {
+                            setWalletError(null);
+                            setIsEditingWorkspace(false);
+                          }}
                           className="px-4 py-2.5 rounded-xl border border-[#EAE8E4] text-sm font-semibold text-gray-700"
                         >
                           Cancel
@@ -761,14 +874,14 @@ export default function SettingsPage() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {/* Light Card */}
                   <button
                     type="button"
                     onClick={() => handleSelectTheme("light")}
-                    className={`group p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${theme === "light"
+                    className={`group p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${
+                      theme === "light"
                         ? "border-[#C85228] bg-[#FBECE5]/20 shadow-sm"
                         : "border-[#EAE8E4] hover:border-[#C85228]/40"
-                      }`}
+                    }`}
                   >
                     <div
                       style={{ backgroundColor: "#FAF9F6", borderColor: "#EAE8E4" }}
@@ -808,17 +921,17 @@ export default function SettingsPage() {
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-[#686662] mt-1">Warm editorial paper & crisp ink</p>
+                    <p className="text-xs text-[#686662] mt-1">Warm editorial paper &amp; crisp ink</p>
                   </button>
 
-                  {/* Dark Card */}
                   <button
                     type="button"
                     onClick={() => handleSelectTheme("dark")}
-                    className={`group p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${theme === "dark"
+                    className={`group p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${
+                      theme === "dark"
                         ? "border-[#C85228] bg-[#FBECE5]/20 shadow-sm"
                         : "border-[#EAE8E4] hover:border-[#C85228]/40"
-                      }`}
+                    }`}
                   >
                     <div
                       style={{ backgroundColor: "#0F0E0D", borderColor: "#2A2724" }}
@@ -861,14 +974,14 @@ export default function SettingsPage() {
                     <p className="text-xs text-[#686662] mt-1">Deep carbon slate for night sessions</p>
                   </button>
 
-                  {/* System Card */}
                   <button
                     type="button"
                     onClick={() => handleSelectTheme("system")}
-                    className={`group p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${theme === "system"
+                    className={`group p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${
+                      theme === "system"
                         ? "border-[#C85228] bg-[#FBECE5]/20 shadow-sm"
                         : "border-[#EAE8E4] hover:border-[#C85228]/40"
-                      }`}
+                    }`}
                   >
                     <div
                       style={{ borderColor: "#EAE8E4" }}
@@ -925,7 +1038,7 @@ export default function SettingsPage() {
                 <div className="pb-4 border-b border-[#EAE8E4]">
                   <h2 className="text-lg font-bold text-gray-900">Notification Preferences</h2>
                   <p className="text-xs text-[#686662] mt-0.5">
-                    Choose how Sapi alerts you when clients view or settle your invoices on-chain.
+                    Choose how Sapi alerts you when clients view or settle your invoices on Solana Devnet.
                   </p>
                 </div>
 
@@ -933,8 +1046,8 @@ export default function SettingsPage() {
                   {[
                     {
                       key: "invoicePaid" as const,
-                      title: "Instant Stellar Settlement Alerts",
-                      desc: "Notify me immediately when Horizon confirms a matching invoice memo on-chain.",
+                      title: "Instant Solana Settlement Alerts",
+                      desc: "Notify me immediately when Solana Devnet RPC confirms a USDC transfer.",
                     },
                     {
                       key: "clientViewed" as const,
@@ -942,9 +1055,9 @@ export default function SettingsPage() {
                       desc: "Alert me when a client opens their public /pay/[id] invoice link.",
                     },
                     {
-                      key: "stellarNetworkAlerts" as const,
-                      title: "Horizon Network Status",
-                      desc: "Receive updates if Stellar RPC verification experiences latency.",
+                      key: "solanaNetworkAlerts" as const,
+                      title: "Solana Devnet RPC Status",
+                      desc: "Receive updates if Solana Devnet verification experiences latency.",
                     },
                     {
                       key: "weeklyDigest" as const,
@@ -963,12 +1076,14 @@ export default function SettingsPage() {
                       <button
                         type="button"
                         onClick={() => toggleNotif(item.key)}
-                        className={`w-12 h-6 rounded-full transition-colors relative px-1 flex items-center cursor-pointer ${notifPrefs[item.key] ? "bg-[#C85228]" : "bg-gray-400"
-                          }`}
+                        className={`w-12 h-6 rounded-full transition-colors relative px-1 flex items-center cursor-pointer ${
+                          notifPrefs[item.key] ? "bg-[#C85228]" : "bg-gray-400"
+                        }`}
                       >
                         <div
-                          className={`w-4 h-4 rounded-full bg-white transition-transform ${notifPrefs[item.key] ? "translate-x-6" : "translate-x-0"
-                            }`}
+                          className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                            notifPrefs[item.key] ? "translate-x-6" : "translate-x-0"
+                          }`}
                         />
                       </button>
                     </div>
@@ -981,9 +1096,9 @@ export default function SettingsPage() {
             {activeTab === "security" && (
               <div className="bg-white border border-[#EAE8E4] rounded-2xl p-6 shadow-sm space-y-6">
                 <div className="pb-4 border-b border-[#EAE8E4]">
-                  <h2 className="text-lg font-bold text-gray-900">Security & Identity Provider</h2>
+                  <h2 className="text-lg font-bold text-gray-900">Security &amp; Session Authentication</h2>
                   <p className="text-xs text-[#686662] mt-0.5">
-                    Your session is protected by Authr.space identity tokens and isolated per workspace.
+                    Your session is authenticated directly via Sapi API tokens and isolated per workspace.
                   </p>
                 </div>
 
@@ -994,9 +1109,17 @@ export default function SettingsPage() {
                         <KeyRound size={18} />
                       </div>
                       <div>
-                        <p className="text-sm font-bold text-gray-900">Authr.space OAuth Session</p>
+                        <p className="text-sm font-bold text-gray-900">
+                          {profile.authMethod === "wallet"
+                            ? "Solana Ed25519 Wallet Signature"
+                            : profile.authMethod === "demo"
+                              ? "Demo Reviewer Workspace Session"
+                              : "Email & Password Session (HMAC-SHA256)"}
+                        </p>
                         <p className="text-xs text-[#686662]">
-                          Isolated to {profile.email} ({profile.country || "Nigeria"})
+                          {profile.authMethod === "wallet" && profile.solanaWallet
+                            ? `Verified wallet ${profile.solanaWallet.slice(0, 6)}...${profile.solanaWallet.slice(-4)} (${profile.country || "Nigeria"})`
+                            : `Isolated to ${profile.email} (${profile.country || "Nigeria"})`}
                         </p>
                       </div>
                     </div>
@@ -1013,7 +1136,7 @@ export default function SettingsPage() {
                       <div>
                         <p className="text-sm font-bold text-gray-900">Re-run Sapi Environment Setup</p>
                         <p className="text-xs text-[#686662]">
-                          Test the post-Authr country, photo & workspace setup screen again.
+                          Test the workspace country, photo &amp; brand setup screen again.
                         </p>
                       </div>
                     </div>
@@ -1021,7 +1144,9 @@ export default function SettingsPage() {
                       onClick={() => {
                         const cleanEmail = profile.email.toLowerCase().trim();
                         const reset = { ...profile, onboarded: false };
-                        localStorage.setItem(`sapi_profile_${cleanEmail}`, JSON.stringify(reset));
+                        if (cleanEmail) {
+                          localStorage.setItem(`sapi_profile_${cleanEmail}`, JSON.stringify(reset));
+                        }
                         localStorage.setItem("sapi_user_profile", JSON.stringify(reset));
                         window.dispatchEvent(new Event("sapi_profile_updated"));
                       }}

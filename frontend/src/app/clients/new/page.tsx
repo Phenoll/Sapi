@@ -4,9 +4,8 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AppShell from "@/components/AppShell";
-import { ChevronRight } from "lucide-react";
-
-const API_BASE = "http://127.0.0.1:8000";
+import { API_BASE } from "@/utils/api";
+import { AlertCircle, ChevronRight } from "lucide-react";
 
 export default function NewClientPage() {
   const router = useRouter();
@@ -59,13 +58,17 @@ export default function NewClientPage() {
       });
 
       if (!res.ok) {
-        throw new Error(`Failed to create client (${res.status})`);
+        const detail = await res.text();
+        throw new Error(detail || `Failed to create client (${res.status})`);
       }
 
       router.push("/clients");
     } catch (err) {
-      // If backend is not running, simulate successful addition and redirect
-      router.push("/clients");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to save client. Ensure the Sapi backend is running."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -73,7 +76,6 @@ export default function NewClientPage() {
 
   return (
     <AppShell>
-      {/* Breadcrumb */}
       <div className="flex items-center gap-1.5 text-xs text-gray-500 font-medium mb-1.5">
         <Link href="/clients" className="hover:text-gray-900 transition-colors">
           Clients
@@ -82,7 +84,6 @@ export default function NewClientPage() {
         <span className="text-gray-900">New client</span>
       </div>
 
-      {/* Header */}
       <h1 className="text-2xl font-bold text-gray-900 tracking-tight">
         Add a new client
       </h1>
@@ -90,10 +91,15 @@ export default function NewClientPage() {
         Add contact and billing details to create invoices for this client.
       </p>
 
-      {/* Form Container Card */}
       <div className="bg-white border border-[#EAE8E4] rounded-xl p-6 max-w-4xl shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+        {error && (
+          <div className="mb-5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
         <form onSubmit={handleSubmit}>
-          {/* Section 1: Client Information */}
           <div>
             <h2 className="text-sm font-bold text-gray-900">
               Client information
@@ -102,7 +108,6 @@ export default function NewClientPage() {
               Enter the primary contact details for this client.
             </p>
 
-            {/* Field: Client or business name */}
             <div>
               <label
                 htmlFor="name"
@@ -122,7 +127,6 @@ export default function NewClientPage() {
               />
             </div>
 
-            {/* Row: Email address & Phone number */}
             <div className="grid grid-cols-2 gap-4 mt-4">
               <div>
                 <label
@@ -163,10 +167,8 @@ export default function NewClientPage() {
             </div>
           </div>
 
-          {/* Divider */}
           <hr className="border-t border-[#EAE8E4] my-6" />
 
-          {/* Section 2: Billing address */}
           <div>
             <h2 className="text-sm font-bold text-gray-900">
               Billing address
@@ -175,7 +177,6 @@ export default function NewClientPage() {
               This address will appear on invoices sent to the client.
             </p>
 
-            {/* Field: Address */}
             <div>
               <label
                 htmlFor="address"
@@ -194,7 +195,6 @@ export default function NewClientPage() {
               />
             </div>
 
-            {/* Row: City & Country */}
             <div className="grid grid-cols-2 gap-4 mt-4">
               <div>
                 <label
@@ -234,7 +234,6 @@ export default function NewClientPage() {
             </div>
           </div>
 
-          {/* Action Buttons */}
           <div className="flex items-center justify-end gap-3 mt-8">
             <Link
               href="/clients"

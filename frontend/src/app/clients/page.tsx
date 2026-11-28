@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
+import { API_BASE } from "@/utils/api";
+import { formatCompactUsdc, formatUsdc } from "@/utils/format";
 
 interface ClientData {
   id: number;
@@ -12,10 +14,12 @@ interface ClientData {
   address?: string;
   city?: string;
   country?: string;
-  status: string; // "Active" | "Inactive"
+  status: string;
   invoices_count?: number;
   total_billed?: number;
+  total_billed_usdc?: number;
   outstanding?: number;
+  outstanding_usdc?: number;
   last_invoice?: string;
 }
 
@@ -25,29 +29,11 @@ interface DashboardSummary {
   active_clients?: number;
   total_paid: number;
   total_outstanding: number;
+  total_outstanding_usdc?: number;
   total_overdue: number;
   draft_count: number;
   pending_count?: number;
   overdue_count?: number;
-}
-
-const API_BASE = "http://127.0.0.1:8000";
-
-function formatCompactNaira(val: number): string {
-  if (val >= 1000000) {
-    return `₦${(val / 1000000).toFixed(1)}M`;
-  }
-  if (val >= 1000) {
-    return `₦${(val / 1000).toFixed(0)}k`;
-  }
-  return `₦${val.toLocaleString()}`;
-}
-
-function formatFullNaira(val: number): string {
-  return `₦${Number(val || 0).toLocaleString("en-NG", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  })}`;
 }
 
 function getInitials(name: string): string {
@@ -65,7 +51,6 @@ export default function ClientsPage() {
   const [filterTab, setFilterTab] = useState<"All" | "Active" | "Inactive">("All");
   const [activeDropdown, setActiveDropdown] = useState<number | null>(null);
 
-  // Close dropdown on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (!(e.target as HTMLElement).closest("[data-action-menu]")) {
@@ -124,7 +109,6 @@ export default function ClientsPage() {
     return () => controller.abort();
   }, []);
 
-  // Compute live metrics
   const totalClientsCount = clients.length;
   const activeClientsCount = clients.filter(
     (c) => c.status?.toLowerCase() === "active"
@@ -132,12 +116,11 @@ export default function ClientsPage() {
   const inactiveClientsCount = clients.filter(
     (c) => c.status?.toLowerCase() === "inactive"
   ).length;
-  const totalOutstanding =
-    summary?.total_outstanding ??
-    clients.reduce((acc, c) => acc + (c.outstanding || 0), 0);
+  const totalOutstandingUsdc =
+    summary?.total_outstanding_usdc ??
+    clients.reduce((acc, c) => acc + (c.outstanding_usdc ?? c.outstanding ?? 0), 0);
   const unpaidInvoicesCount = summary?.pending_count ?? 0;
 
-  // Filter clients by search query and active tab
   const filteredClients = clients.filter((c) => {
     const matchesFilter =
       filterTab === "All"
@@ -162,7 +145,7 @@ export default function ClientsPage() {
             Clients
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            Manage your clients and track their payment history
+            Manage your clients and track their USDC billing history
           </p>
         </div>
 
@@ -181,7 +164,6 @@ export default function ClientsPage() {
 
       {/* 3 Stat Cards Row */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mb-6">
-        {/* Card 1: TOTAL CLIENTS */}
         <div className="bg-white border border-[#EAE8E4] rounded-xl p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)] flex flex-col justify-between">
           <div className="flex items-center gap-1.5 text-gray-500">
             <img
@@ -194,14 +176,13 @@ export default function ClientsPage() {
             </span>
           </div>
           <div className="bg-[#F5F5F4] rounded-lg p-4 mt-2.5">
-            <p className="text-2xl font-bold text-gray-900 tracking-tight">
+            <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
               {totalClientsCount}
             </p>
             <p className="text-xs text-gray-500 mt-1">All time</p>
           </div>
         </div>
 
-        {/* Card 2: ACTIVE CLIENTS */}
         <div className="bg-white border border-[#EAE8E4] rounded-xl p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)] flex flex-col justify-between">
           <div className="flex items-center gap-1.5 text-gray-500">
             <img
@@ -214,14 +195,13 @@ export default function ClientsPage() {
             </span>
           </div>
           <div className="bg-[#F5F5F4] rounded-lg p-4 mt-2.5">
-            <p className="text-2xl font-bold text-gray-900 tracking-tight">
+            <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
               {activeClientsCount}
             </p>
             <p className="text-xs text-gray-500 mt-1">Active accounts</p>
           </div>
         </div>
 
-        {/* Card 3: OUTSTANDING */}
         <div className="bg-white border border-[#EAE8E4] rounded-xl p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)] flex flex-col justify-between">
           <div className="flex items-center gap-1.5 text-gray-500">
             <img
@@ -234,10 +214,10 @@ export default function ClientsPage() {
             </span>
           </div>
           <div className="bg-[#F5F5F4] rounded-lg p-4 mt-2.5">
-            <p className="text-2xl font-bold text-gray-900 tracking-tight">
-              {formatCompactNaira(totalOutstanding)}
+            <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
+              {formatCompactUsdc(totalOutstandingUsdc)}
             </p>
-            <p className="text-xs text-gray-500 mt-1">
+            <p className="text-xs text-gray-500 mt-1 tabular-nums">
               {unpaidInvoicesCount} unpaid invoices
             </p>
           </div>
@@ -246,7 +226,6 @@ export default function ClientsPage() {
 
       {/* Main Table or Empty State */}
       {clients.length === 0 ? (
-        /* Empty State */
         <div className="border-2 border-dashed border-[#E2E0D8] rounded-xl bg-white min-h-[380px] flex flex-col items-center justify-center text-center p-8">
           <div className="w-12 h-12 rounded-xl bg-[#F3F2EE] flex items-center justify-center text-gray-400 mb-3">
             <img
@@ -257,7 +236,7 @@ export default function ClientsPage() {
           </div>
           <h3 className="font-bold text-base text-gray-900">No clients yet</h3>
           <p className="text-xs text-gray-500 max-w-sm mt-1 mb-5">
-            Add your first client to start creating invoices and tracking payments.
+            Add your first client to start creating invoices and tracking USDC settlements.
           </p>
           <Link
             href="/clients/new"
@@ -269,7 +248,6 @@ export default function ClientsPage() {
         </div>
       ) : (
         <div className="bg-white border border-[#EAE8E4] rounded-xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-          {/* Top bar inside table */}
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-bold text-gray-900">
               {totalClientsCount} Clients
@@ -279,7 +257,7 @@ export default function ClientsPage() {
               <div className="relative w-64">
                 <img
                   src="/icons/search.svg"
-                  className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-200 hover:scale-110"
+                  className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
                   alt="Search"
                 />
                 <input
@@ -295,11 +273,7 @@ export default function ClientsPage() {
                 type="button"
                 className="border border-[#EAE8E4] bg-white hover:bg-[#FAF9F6] text-gray-700 px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors"
               >
-                <img
-                  src="/icons/filter.svg"
-                  className="w-4 h-4 transition-transform duration-200 hover:scale-110"
-                  alt="Filter"
-                />
+                <img src="/icons/filter.svg" className="w-4 h-4" alt="Filter" />
                 <span>Filter</span>
               </button>
 
@@ -307,17 +281,12 @@ export default function ClientsPage() {
                 type="button"
                 className="border border-[#EAE8E4] bg-white hover:bg-[#FAF9F6] text-gray-700 px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors"
               >
-                <img
-                  src="/icons/sort.svg"
-                  className="w-4 h-4 transition-transform duration-200 hover:scale-110"
-                  alt="Sort"
-                />
+                <img src="/icons/sort.svg" className="w-4 h-4" alt="Sort" />
                 <span>Sort</span>
               </button>
             </div>
           </div>
 
-          {/* Filter Pills */}
           <div className="bg-[#F5F5F4] p-1 rounded-lg inline-flex gap-1 mb-4 text-xs">
             <button
               type="button"
@@ -383,7 +352,6 @@ export default function ClientsPage() {
             </button>
           </div>
 
-          {/* Table Header */}
           <div className="border-t border-b border-[#EAE8E4] py-3 px-2 grid grid-cols-12 items-center text-xs text-[#8C8985] uppercase tracking-wider font-semibold">
             <div className="col-span-3">Client</div>
             <div className="col-span-1 text-center">Invoices</div>
@@ -394,7 +362,6 @@ export default function ClientsPage() {
             <div className="col-span-1 text-right">Actions</div>
           </div>
 
-          {/* Table Rows or Filter Empty */}
           {filteredClients.length === 0 ? (
             <div className="py-12 text-center text-gray-500 text-xs">
               No clients match your filter.
@@ -402,7 +369,9 @@ export default function ClientsPage() {
           ) : (
             <div className="divide-y divide-[#F0EFEB]">
               {filteredClients.map((client) => {
-                const hasOutstanding = (client.outstanding || 0) > 0;
+                const billedUsdc = client.total_billed_usdc ?? client.total_billed ?? 0;
+                const outstandingUsdc = client.outstanding_usdc ?? client.outstanding ?? 0;
+                const hasOutstanding = outstandingUsdc > 0;
                 const isActive = client.status?.toLowerCase() === "active";
 
                 return (
@@ -410,7 +379,6 @@ export default function ClientsPage() {
                     key={client.id}
                     className="hover:bg-[#FAF9F6] py-3.5 px-2 grid grid-cols-12 items-center text-xs transition-colors relative"
                   >
-                    {/* Client Avatar + Name & Email */}
                     <div className="col-span-3 flex items-center gap-3 min-w-0 pr-2">
                       <div className="w-8 h-8 rounded-full bg-[#FBECE5] text-[#C85228] font-bold text-xs flex items-center justify-center shrink-0">
                         {getInitials(client.name)}
@@ -425,33 +393,26 @@ export default function ClientsPage() {
                       </div>
                     </div>
 
-                    {/* Invoices Count */}
-                    <div className="col-span-1 text-center text-gray-700 font-medium">
+                    <div className="col-span-1 text-center text-gray-700 font-medium tabular-nums">
                       {client.invoices_count ?? 0}
                     </div>
 
-                    {/* Total Billed */}
-                    <div className="col-span-2 text-center text-base font-bold text-gray-900">
-                      {formatFullNaira(client.total_billed || 0)}
+                    <div className="col-span-2 text-center text-sm font-bold text-gray-900 tabular-nums">
+                      {formatUsdc(billedUsdc)}
                     </div>
 
-                    {/* Outstanding */}
                     <div
-                      className={`col-span-2 text-center text-base font-bold ${
+                      className={`col-span-2 text-center text-sm font-bold tabular-nums ${
                         hasOutstanding ? "text-[#DC2626]" : "text-gray-900"
                       }`}
                     >
-                      {hasOutstanding
-                        ? formatFullNaira(client.outstanding || 0)
-                        : "₦0"}
+                      {hasOutstanding ? formatUsdc(outstandingUsdc) : "$0.00 USDC"}
                     </div>
 
-                    {/* Last Invoice Date */}
-                    <div className="col-span-2 text-sm text-gray-600">
+                    <div className="col-span-2 text-sm text-gray-600 tabular-nums">
                       {client.last_invoice || "—"}
                     </div>
 
-                    {/* Status Pill */}
                     <div className="col-span-1 flex justify-center">
                       {isActive ? (
                         <span className="bg-[#EAF7EF] text-[#1E8E4E] text-[11px] font-medium px-2 py-0.5 rounded-full inline-flex items-center gap-1">
@@ -466,7 +427,6 @@ export default function ClientsPage() {
                       )}
                     </div>
 
-                    {/* Actions */}
                     <div
                       className="col-span-1 text-right flex justify-end relative"
                       data-action-menu
@@ -484,54 +444,24 @@ export default function ClientsPage() {
                       >
                         <img
                           src="/icons/ellipsis.svg"
-                          className="w-4 h-4 transition-transform duration-200 hover:scale-110"
+                          className="w-4 h-4"
                           alt="Actions"
                         />
                       </button>
 
-                      {/* Absolute positioned Action Dropdown */}
                       {activeDropdown === client.id && (
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="absolute bg-white shadow-lg rounded-xl border border-[#EAE8E4] py-1 z-10 w-32 right-0 mt-2 text-left top-full"
+                          className="absolute bg-white shadow-lg rounded-xl border border-[#EAE8E4] py-1 z-10 w-36 right-0 mt-2 text-left top-full"
                         >
-                          <button
-                            type="button"
+                          <Link
+                            href="/invoices/new"
                             onClick={() => setActiveDropdown(null)}
                             className="w-full px-4 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 flex items-center gap-2 transition-colors"
                           >
-                            <img
-                              src="/icons/edit.svg"
-                              className="w-3.5 h-3.5 transition-transform duration-200 hover:scale-110"
-                              alt="Edit"
-                            />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setActiveDropdown(null)}
-                            className="w-full px-4 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 flex items-center gap-2 transition-colors"
-                          >
-                            <img
-                              src="/icons/copy.svg"
-                              className="w-3.5 h-3.5 transition-transform duration-200 hover:scale-110"
-                              alt="Duplicate"
-                            />
-                            <span>Duplicate</span>
-                          </button>
-                          <div className="border-t border-[#EAE8E4] my-1" />
-                          <button
-                            type="button"
-                            onClick={() => setActiveDropdown(null)}
-                            className="w-full px-4 py-2 text-xs font-medium text-red-600 hover:bg-red-50 flex items-center gap-2 transition-colors"
-                          >
-                            <img
-                              src="/icons/trash.svg"
-                              className="w-3.5 h-3.5 transition-transform duration-200 hover:scale-110"
-                              alt="Delete"
-                            />
-                            <span>Delete</span>
-                          </button>
+                            <img src="/icons/plus.svg" className="w-3.5 h-3.5" alt="Invoice" />
+                            <span>New Invoice</span>
+                          </Link>
                         </div>
                       )}
                     </div>
@@ -541,7 +471,6 @@ export default function ClientsPage() {
             </div>
           )}
 
-          {/* Bottom Pagination Bar */}
           {filteredClients.length > 0 && (
             <div className="flex items-center justify-between pt-4 mt-2 border-t border-[#EAE8E4] text-xs text-gray-400">
               <span>
@@ -556,7 +485,7 @@ export default function ClientsPage() {
                 >
                   <img
                     src="/icons/chevron-left.svg"
-                    className="w-4 h-4 transition-transform duration-200 hover:scale-110 opacity-40"
+                    className="w-4 h-4 opacity-40"
                     alt="Previous"
                   />
                 </button>
@@ -571,7 +500,7 @@ export default function ClientsPage() {
                 >
                   <img
                     src="/icons/chevron-right.svg"
-                    className="w-4 h-4 transition-transform duration-200 hover:scale-110 opacity-40"
+                    className="w-4 h-4 opacity-40"
                     alt="Next"
                   />
                 </button>
