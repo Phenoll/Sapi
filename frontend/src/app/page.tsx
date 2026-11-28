@@ -6,10 +6,13 @@ import { useRouter } from "next/navigation";
 import AppShell from "@/components/AppShell";
 import { API_BASE } from "@/utils/api";
 import {
+  formatCompactNaira,
   formatCompactUsdc,
   formatInvoiceAmount,
+  formatNaira,
   formatUsdc,
   toUsdcAmount,
+  usdcToNgn,
 } from "@/utils/format";
 import {
   Clock,
@@ -48,11 +51,26 @@ interface DashboardSummary {
   overdue_count?: number;
 }
 
+const AFRICAN_COUNTRIES = new Set([
+  "nigeria",
+  "kenya",
+  "ghana",
+  "south africa",
+  "rwanda",
+  "egypt",
+]);
+
+function inferDefaultDisplayCurrency(country?: string | null): "NGN" | "USDC" {
+  const c = (country || "nigeria").trim().toLowerCase();
+  return AFRICAN_COUNTRIES.has(c) || c === "" ? "NGN" : "USDC";
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const [invoices, setInvoices] = useState<ApiInvoice[]>([]);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [, setLoading] = useState(true);
+  const [displayCurrency, setDisplayCurrency] = useState<"NGN" | "USDC">("NGN");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,9 +78,25 @@ export default function DashboardPage() {
     async function fetchData() {
       try {
         let email = "default@sapi.com";
+        let country = "Nigeria";
         try {
-          const profile = JSON.parse(localStorage.getItem("sapi_user_profile") || "{}");
+          const activeEmail = (localStorage.getItem("sapi_active_email") || "")
+            .toLowerCase()
+            .trim();
+          const savedProfile =
+            (activeEmail && localStorage.getItem(`sapi_profile_${activeEmail}`)) ||
+            localStorage.getItem("sapi_user_profile") ||
+            "{}";
+          const profile = JSON.parse(savedProfile);
           if (profile.email) email = profile.email;
+          if (profile.country) country = profile.country;
+
+          const savedDisplay = localStorage.getItem("sapi_display_currency");
+          if (savedDisplay === "NGN" || savedDisplay === "USDC") {
+            setDisplayCurrency(savedDisplay);
+          } else {
+            setDisplayCurrency(inferDefaultDisplayCurrency(country));
+          }
         } catch {}
 
         const [sumRes, invRes] = await Promise.all([
@@ -104,6 +138,13 @@ export default function DashboardPage() {
     fetchData();
     return () => controller.abort();
   }, []);
+
+  const handleToggleDisplayCurrency = (next: "NGN" | "USDC") => {
+    setDisplayCurrency(next);
+    try {
+      localStorage.setItem("sapi_display_currency", next);
+    } catch {}
+  };
 
   const hasInvoices = invoices.length > 0;
 
@@ -148,6 +189,20 @@ export default function DashboardPage() {
   const paidPercent = Math.round((thisMonthPaid / totalVolume) * 100);
   const pendingPercent = Math.round((thisMonthPending / totalVolume) * 100);
   const overduePercent = Math.max(0, 100 - paidPercent - pendingPercent);
+
+  const formatPrimaryKpi = (usdcVal: number) => {
+    if (displayCurrency === "NGN") {
+      return usdcVal <= 0 ? "₦0.00" : formatCompactNaira(usdcToNgn(usdcVal));
+    }
+    return usdcVal <= 0 ? "$0.00 USDC" : formatCompactUsdc(usdcVal);
+  };
+
+  const formatSecondaryKpi = (usdcVal: number) => {
+    if (displayCurrency === "NGN") {
+      return `≈ ${formatUsdc(usdcVal)} on Solana`;
+    }
+    return `≈ ${formatNaira(usdcToNgn(usdcVal))}`;
+  };
 
   const renderStatusPill = (status: string) => {
     const s = status?.toLowerCase() || "draft";
@@ -194,17 +249,35 @@ export default function DashboardPage() {
   return (
     <AppShell>
       {/* Top Action Bar */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 tracking-tight">
             Dashboard
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            Track your invoices, Solana Devnet USDC settlements, and client balances in real-time
+            Track your invoices, Naira revenue, and Solana Devnet USDC settlements in real-time
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Display Currency Toggle */}
+          <div className="inline-flex items-center bg-[#F3F2EE] p-1 rounded-lg border border-[#EAE8E4] text-xs">
+            {(["NGN", "USDC"] as const).map((curr) => (
+              <button
+                key={curr}
+                type="button"
+                onClick={() => handleToggleDisplayCurrency(curr)}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                  displayCurrency === curr
+                    ? "bg-white text-[#C85228] shadow-xs"
+                    : "text-[#686662] hover:text-gray-900"
+                }`}
+              >
+                {curr === "NGN" ? "NGN (₦)" : "USDC ($)"}
+              </button>
+            ))}
+          </div>
+
           <Link
             href="/clients/new"
             className="border border-[#EAE8E4] text-gray-700 bg-white hover:bg-[#FAF9F6] px-4 py-2 rounded-lg text-sm font-medium transition-colors shadow-2xs"
@@ -232,10 +305,12 @@ export default function DashboardPage() {
           </div>
           <div className="bg-[#F5F5F4] rounded-lg p-4 mt-2.5">
             <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
-              {!hasInvoices ? "$0.00 USDC" : formatCompactUsdc(totalOutstandingUsdc)}
+              {formatPrimaryKpi(totalOutstandingUsdc)}
             </p>
-            <p className="text-xs text-gray-500 mt-1 tabular-nums">
-              {!hasInvoices ? "No pending invoice" : `${pendingCount} invoices pending`}
+            <p className="text-[11px] text-gray-500 mt-1 tabular-nums">
+              {!hasInvoices
+                ? formatSecondaryKpi(0)
+                : `${pendingCount} pending · ${formatSecondaryKpi(totalOutstandingUsdc)}`}
             </p>
           </div>
         </div>
@@ -249,10 +324,10 @@ export default function DashboardPage() {
           </div>
           <div className="bg-[#F5F5F4] rounded-lg p-4 mt-2.5">
             <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
-              {!hasInvoices ? "$0.00 USDC" : formatCompactUsdc(totalPaidUsdc)}
+              {formatPrimaryKpi(totalPaidUsdc)}
             </p>
-            <p className="text-xs text-gray-500 mt-1">
-              {!hasInvoices ? "No payments yet" : "Settled on Solana Devnet"}
+            <p className="text-[11px] text-gray-500 mt-1 tabular-nums">
+              {formatSecondaryKpi(totalPaidUsdc)}
             </p>
           </div>
         </div>
@@ -266,10 +341,12 @@ export default function DashboardPage() {
           </div>
           <div className="bg-[#F5F5F4] rounded-lg p-4 mt-2.5">
             <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
-              {!hasInvoices ? "$0.00 USDC" : formatCompactUsdc(totalOverdueUsdc)}
+              {formatPrimaryKpi(totalOverdueUsdc)}
             </p>
-            <p className="text-xs text-gray-500 mt-1 tabular-nums">
-              {!hasInvoices ? "Nothing overdue" : `${overdueCount} invoices overdue`}
+            <p className="text-[11px] text-gray-500 mt-1 tabular-nums">
+              {!hasInvoices
+                ? formatSecondaryKpi(0)
+                : `${overdueCount} overdue · ${formatSecondaryKpi(totalOverdueUsdc)}`}
             </p>
           </div>
         </div>
@@ -285,7 +362,7 @@ export default function DashboardPage() {
             <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
               {!hasInvoices ? "0" : draftCount}
             </p>
-            <p className="text-xs text-gray-500 mt-1 tabular-nums">
+            <p className="text-[11px] text-gray-500 mt-1 tabular-nums">
               {!hasInvoices ? "No drafts saved" : `${draftCount} invoices not sent yet`}
             </p>
           </div>
@@ -300,7 +377,7 @@ export default function DashboardPage() {
           </div>
           <h3 className="font-bold text-base text-gray-900">No invoices yet</h3>
           <p className="text-xs text-gray-500 max-w-sm mt-1 mb-5">
-            Create your first invoice and start getting paid in Solana Devnet USDC. It only takes a minute.
+            Create your first invoice in NGN or USDC and settle borderlessly on Solana Devnet.
           </p>
           <Link
             href="/invoices/new"
@@ -333,41 +410,44 @@ export default function DashboardPage() {
               </div>
 
               <div className="divide-y divide-[#F0EFEB]">
-                {invoices.slice(0, 6).map((inv) => (
-                  <div
-                    key={inv.id}
-                    onClick={() => router.push(`/invoices/${inv.id}`)}
-                    className="px-5 py-3 grid grid-cols-12 items-center hover:bg-[#FAF9F6] cursor-pointer transition-colors text-xs"
-                  >
-                    <div className="col-span-2 text-sm text-gray-600 font-normal">
-                      {inv.invoice_number || `INV-${String(inv.id).padStart(4, "0")}`}
-                    </div>
+                {invoices.slice(0, 6).map((inv) => {
+                  const invUsdc = toUsdcAmount(inv.amount, inv.currency, inv.usdc_amount);
+                  return (
+                    <div
+                      key={inv.id}
+                      onClick={() => router.push(`/invoices/${inv.id}`)}
+                      className="px-5 py-3 grid grid-cols-12 items-center hover:bg-[#FAF9F6] cursor-pointer transition-colors text-xs"
+                    >
+                      <div className="col-span-2 text-sm text-gray-600 font-normal tabular-nums">
+                        {inv.invoice_number || `INV-${String(inv.id).padStart(4, "0")}`}
+                      </div>
 
-                    <div className="col-span-4 min-w-0 pr-2">
-                      <p className="text-base font-bold text-gray-900 truncate">
-                        {inv.client_name}
-                      </p>
-                      <p className="text-sm text-gray-600 truncate mt-0.5">
-                        {inv.service_summary || "Design Services"}
-                      </p>
-                    </div>
-
-                    <div className="col-span-3 text-center tabular-nums">
-                      <p className="text-base font-bold text-gray-900">
-                        {formatInvoiceAmount(inv.amount, inv.currency)}
-                      </p>
-                      {inv.currency?.toUpperCase() === "NGN" && (
-                        <p className="text-[11px] text-gray-400">
-                          ≈ {formatUsdc(toUsdcAmount(inv.amount, inv.currency, inv.usdc_amount))}
+                      <div className="col-span-4 min-w-0 pr-2">
+                        <p className="text-base font-bold text-gray-900 truncate">
+                          {inv.client_name}
                         </p>
-                      )}
-                    </div>
+                        <p className="text-sm text-gray-600 truncate mt-0.5">
+                          {inv.service_summary || "Design Services"}
+                        </p>
+                      </div>
 
-                    <div className="col-span-3 text-right flex justify-end">
-                      {renderStatusPill(inv.status)}
+                      <div className="col-span-3 text-center tabular-nums">
+                        <p className="text-base font-bold text-gray-900">
+                          {formatInvoiceAmount(inv.amount, inv.currency)}
+                        </p>
+                        <p className="text-[11px] text-gray-400">
+                          {inv.currency?.toUpperCase() === "NGN"
+                            ? `≈ ${formatUsdc(invUsdc)}`
+                            : `≈ ${formatNaira(usdcToNgn(invUsdc))}`}
+                        </p>
+                      </div>
+
+                      <div className="col-span-3 text-right flex justify-end">
+                        {renderStatusPill(inv.status)}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -376,33 +456,43 @@ export default function DashboardPage() {
             <div className="bg-white border border-[#EAE8E4] rounded-xl p-4 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-gray-900">This Month</h3>
-                <span className="text-xs text-gray-400 font-normal">Summary (USDC)</span>
+                <span className="text-xs text-gray-400 font-normal">
+                  Summary ({displayCurrency})
+                </span>
               </div>
 
               <div className="bg-[#F5F5F4] rounded-lg p-4 mt-2.5 mb-4 border border-[#EAE8E4]">
                 <p className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
-                  {formatUsdc(thisMonthPaid)}
+                  {formatPrimaryKpi(thisMonthPaid)}
                 </p>
-                <p className="text-xs text-gray-400 mt-1">Total settled this month</p>
+                <p className="text-[11px] text-gray-400 mt-1 tabular-nums">
+                  Total settled · {formatSecondaryKpi(thisMonthPaid)}
+                </p>
               </div>
 
               <div className="space-y-2.5 text-xs tabular-nums">
                 <div className="flex items-center justify-between">
                   <span className="text-gray-500">Paid</span>
                   <span className="font-bold text-[#1E8E4E]">
-                    {formatUsdc(thisMonthPaid)}
+                    {displayCurrency === "NGN"
+                      ? formatNaira(usdcToNgn(thisMonthPaid))
+                      : formatUsdc(thisMonthPaid)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-gray-500">Pending</span>
                   <span className="font-bold text-[#D97706]">
-                    {formatUsdc(thisMonthPending)}
+                    {displayCurrency === "NGN"
+                      ? formatNaira(usdcToNgn(thisMonthPending))
+                      : formatUsdc(thisMonthPending)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-gray-500">Overdue</span>
                   <span className="font-bold text-[#DC2626]">
-                    {formatUsdc(thisMonthOverdue)}
+                    {displayCurrency === "NGN"
+                      ? formatNaira(usdcToNgn(thisMonthOverdue))
+                      : formatUsdc(thisMonthOverdue)}
                   </span>
                 </div>
               </div>

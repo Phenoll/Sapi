@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useWallet } from "@solana/wallet-adapter-react";
@@ -14,8 +14,10 @@ import { API_BASE } from "@/utils/api";
 import {
   NGN_PER_USDC,
   formatInvoiceAmount,
+  formatNaira,
   formatUsdc,
   toUsdcAmount,
+  usdcToNgn,
 } from "@/utils/format";
 import { isValidSolanaAddress } from "@/utils/solanaPay";
 import {
@@ -33,8 +35,73 @@ import {
 interface LineItemRow {
   description: string;
   subtitle: string;
-  qty: number;
-  rate: number;
+  qty: string;
+  rate: string;
+}
+
+const DEFAULT_USDC_ITEMS: LineItemRow[] = [
+  {
+    description: "Website Redesign",
+    subtitle: "Full UI/UX redesign of company website",
+    qty: "1",
+    rate: "3",
+  },
+  {
+    description: "Brand Guidelines",
+    subtitle: "Typography, color system, usage rules",
+    qty: "1",
+    rate: "1.5",
+  },
+  {
+    description: "Revision Round",
+    subtitle: "One round of design revisions",
+    qty: "1",
+    rate: "0.5",
+  },
+];
+
+const DEFAULT_NGN_ITEMS: LineItemRow[] = [
+  {
+    description: "Website Redesign",
+    subtitle: "Full UI/UX redesign of company website",
+    qty: "1",
+    rate: "150000",
+  },
+  {
+    description: "Brand Guidelines",
+    subtitle: "Typography, color system, usage rules",
+    qty: "1",
+    rate: "75000",
+  },
+  {
+    description: "Revision Round",
+    subtitle: "One round of design revisions",
+    qty: "1",
+    rate: "25000",
+  },
+];
+
+const AFRICAN_COUNTRIES = new Set([
+  "nigeria",
+  "kenya",
+  "ghana",
+  "south africa",
+  "rwanda",
+  "egypt",
+]);
+
+function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  const dotIdx = cleaned.indexOf(".");
+  if (dotIdx === -1) return cleaned;
+  return `${cleaned.slice(0, dotIdx + 1)}${cleaned
+    .slice(dotIdx + 1)
+    .replace(/\./g, "")}`;
+}
+
+function parseNum(val: string): number {
+  const parsed = parseFloat(val);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 export default function NewInvoicePage() {
@@ -47,7 +114,7 @@ export default function NewInvoicePage() {
   const [serviceSummary, setServiceSummary] = useState("Website Redesign");
   const [issueDate, setIssueDate] = useState("10 May 2026");
   const [dueDate, setDueDate] = useState("24 May 2026");
-  const [currency, setCurrency] = useState<"USDC" | "NGN">("USDC");
+  const [currency, setCurrency] = useState<"NGN" | "USDC">("NGN");
   const [paymentMode, setPaymentMode] = useState<"direct" | "escrow">("direct");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -57,6 +124,9 @@ export default function NewInvoicePage() {
   const [workspaceName, setWorkspaceName] = useState("Sapi Studio");
   const [payoutWallet, setPayoutWallet] = useState("");
   const [pendingWalletBind, setPendingWalletBind] = useState(false);
+
+  const [items, setItems] = useState<LineItemRow[]>(DEFAULT_NGN_ITEMS);
+  const initializedCurrencyRef = useRef(false);
 
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [createdInvoice, setCreatedInvoice] = useState<{
@@ -82,6 +152,16 @@ export default function NewInvoicePage() {
         if (normalized.email) setOwnerEmail(normalized.email);
         if (normalized.workspaceName) setWorkspaceName(normalized.workspaceName);
         setPayoutWallet(sanitizeSolanaAddress(normalized.solanaWallet));
+
+        if (!initializedCurrencyRef.current) {
+          initializedCurrencyRef.current = true;
+          const country = (normalized.country || "nigeria").trim().toLowerCase();
+          const isAfrican = AFRICAN_COUNTRIES.has(country) || country === "";
+          if (!isAfrican) {
+            setCurrency("USDC");
+            setItems(DEFAULT_USDC_ITEMS);
+          }
+        }
       }
     } catch {}
   };
@@ -145,37 +225,17 @@ export default function NewInvoicePage() {
     setVisible(true);
   };
 
-  const [items, setItems] = useState<LineItemRow[]>([
-    {
-      description: "Website Redesign",
-      subtitle: "Full UI/UX redesign of company website",
-      qty: 1,
-      rate: 3,
-    },
-    {
-      description: "Brand Guidelines",
-      subtitle: "Typography, color system, usage rules",
-      qty: 1,
-      rate: 1.5,
-    },
-    {
-      description: "Revision Round",
-      subtitle: "One round of design revisions",
-      qty: 1,
-      rate: 0.5,
-    },
-  ]);
-
-  const handleCurrencyChange = (nextCurrency: "USDC" | "NGN") => {
+  const handleCurrencyChange = (nextCurrency: "NGN" | "USDC") => {
     if (nextCurrency === currency) return;
     setItems((prev) =>
       prev.map((item) => {
-        const rate = Number(item.rate || 0);
+        if (!item.rate.trim()) return item;
+        const rateNum = parseNum(item.rate);
         const converted =
           nextCurrency === "NGN"
-            ? Math.round(rate * NGN_PER_USDC)
-            : Number((rate / NGN_PER_USDC).toFixed(2));
-        return { ...item, rate: converted };
+            ? Math.round(rateNum * NGN_PER_USDC)
+            : Number((rateNum / NGN_PER_USDC).toFixed(2));
+        return { ...item, rate: String(converted) };
       })
     );
     setCurrency(nextCurrency);
@@ -184,7 +244,7 @@ export default function NewInvoicePage() {
   const addItem = () => {
     setItems((prev) => [
       ...prev,
-      { description: "", subtitle: "", qty: 1, rate: 0 },
+      { description: "", subtitle: "", qty: "1", rate: "" },
     ]);
   };
 
@@ -192,18 +252,29 @@ export default function NewInvoicePage() {
     setItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const updateItem = (
+  const updateItemText = (
     idx: number,
-    field: keyof LineItemRow,
-    value: string | number
+    field: "description" | "subtitle",
+    value: string
   ) => {
     setItems((prev) =>
       prev.map((item, i) => (i === idx ? { ...item, [field]: value } : item))
     );
   };
 
+  const updateItemDecimal = (
+    idx: number,
+    field: "qty" | "rate",
+    raw: string
+  ) => {
+    const clean = sanitizeDecimalInput(raw);
+    setItems((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, [field]: clean } : item))
+    );
+  };
+
   const totalAmount = items.reduce(
-    (acc, it) => acc + (Number(it.qty) || 0) * (Number(it.rate) || 0),
+    (acc, it) => acc + parseNum(it.qty) * parseNum(it.rate),
     0
   );
   const usdcSettlementAmount = toUsdcAmount(totalAmount, currency);
@@ -222,12 +293,17 @@ export default function NewInvoicePage() {
     setSubmitting(true);
     const invoiceNum = `INV-${Math.floor(1000 + Math.random() * 9000)}`;
 
-    const formattedItems = items.map((it) => ({
-      ...it,
-      amount: Number(
-        ((Number(it.qty) || 1) * (Number(it.rate) || 0)).toFixed(6)
-      ),
-    }));
+    const formattedItems = items.map((it) => {
+      const q = parseNum(it.qty) || 1;
+      const r = parseNum(it.rate);
+      return {
+        description: it.description,
+        subtitle: it.subtitle,
+        qty: q,
+        rate: r,
+        amount: Number((q * r).toFixed(6)),
+      };
+    });
 
     const payload = {
       invoice_number: invoiceNum,
@@ -311,13 +387,12 @@ export default function NewInvoicePage() {
               Create new invoice
             </h1>
             <p className="text-sm text-gray-500 mt-1">
-              Issue a client invoice backed by instant USDC or Anchor milestone
-              escrow.
+              Bill in NGN (₦) or USDC ($) and settle seamlessly on Solana Devnet.
             </p>
           </div>
 
           <div className="inline-flex items-center bg-[#F3F2EE] p-1 rounded-xl border border-[#EAE8E4] self-start sm:self-center shrink-0">
-            {(["USDC", "NGN"] as const).map((curr) => (
+            {(["NGN", "USDC"] as const).map((curr) => (
               <button
                 key={curr}
                 type="button"
@@ -328,7 +403,7 @@ export default function NewInvoicePage() {
                     : "text-[#686662] hover:text-gray-900"
                 }`}
               >
-                {curr === "USDC" ? "USDC (Solana)" : "NGN (₦ Display)"}
+                {curr === "NGN" ? "NGN (₦)" : "USDC ($)"}
               </button>
             ))}
           </div>
@@ -550,7 +625,7 @@ export default function NewInvoicePage() {
                   <h2 className="text-sm font-bold text-gray-900">Line items</h2>
                   <p className="text-xs text-gray-400 mt-0.5">
                     Add deliverables, quantities, and rates (
-                    {currency === "USDC" ? "USDC" : "₦"}).
+                    {currency === "NGN" ? "₦" : "USDC"}).
                   </p>
                 </div>
 
@@ -566,11 +641,11 @@ export default function NewInvoicePage() {
 
               {/* 12-Col Column Headers */}
               <div className="hidden md:grid grid-cols-12 gap-3 px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-gray-400">
-                <div className="col-span-4">Item / Deliverable</div>
+                <div className="col-span-3">Item / Deliverable</div>
                 <div className="col-span-2">Details</div>
                 <div className="col-span-1 text-center">Qty</div>
-                <div className="col-span-2 text-right">
-                  Rate ({currency === "USDC" ? "USDC" : "₦"})
+                <div className="col-span-3 text-right">
+                  Rate ({currency === "NGN" ? "₦" : "USDC"})
                 </div>
                 <div className="col-span-2 text-right">Amount</div>
                 <div className="col-span-1 text-center" aria-hidden="true" />
@@ -578,14 +653,13 @@ export default function NewInvoicePage() {
 
               <div className="space-y-2.5">
                 {items.map((it, idx) => {
-                  const rowSubtotal =
-                    (Number(it.qty) || 0) * (Number(it.rate) || 0);
+                  const rowSubtotal = parseNum(it.qty) * parseNum(it.rate);
                   return (
                     <div
                       key={idx}
                       className="bg-[#FAF9F6] border border-[#EAE8E4] rounded-lg p-3 grid grid-cols-1 md:grid-cols-12 gap-3 items-center text-xs"
                     >
-                      <div className="md:col-span-4">
+                      <div className="md:col-span-3">
                         <label className="md:hidden block text-[10px] font-semibold uppercase tracking-wider text-gray-400 mb-1">
                           Item / Deliverable
                         </label>
@@ -594,7 +668,7 @@ export default function NewInvoicePage() {
                           placeholder="Item description"
                           value={it.description}
                           onChange={(e) =>
-                            updateItem(idx, "description", e.target.value)
+                            updateItemText(idx, "description", e.target.value)
                           }
                           className="w-full bg-white border border-[#EAE8E4] rounded-md px-2.5 py-1.5 text-xs text-gray-800 focus:outline-none focus:border-[#C85228]"
                         />
@@ -609,7 +683,7 @@ export default function NewInvoicePage() {
                           placeholder="Details"
                           value={it.subtitle}
                           onChange={(e) =>
-                            updateItem(idx, "subtitle", e.target.value)
+                            updateItemText(idx, "subtitle", e.target.value)
                           }
                           className="w-full bg-white border border-[#EAE8E4] rounded-md px-2.5 py-1.5 text-xs text-gray-800 focus:outline-none focus:border-[#C85228]"
                         />
@@ -620,31 +694,30 @@ export default function NewInvoicePage() {
                           Qty
                         </label>
                         <input
-                          type="number"
-                          min={1}
+                          type="text"
+                          inputMode="decimal"
                           placeholder="1"
                           value={it.qty}
                           onChange={(e) =>
-                            updateItem(idx, "qty", Number(e.target.value))
+                            updateItemDecimal(idx, "qty", e.target.value)
                           }
                           className="w-full bg-white border border-[#EAE8E4] rounded-md px-2 py-1.5 text-xs text-gray-800 text-center focus:outline-none focus:border-[#C85228] tabular-nums"
                         />
                       </div>
 
-                      <div className="md:col-span-2">
+                      <div className="md:col-span-3">
                         <label className="md:hidden block text-[10px] font-semibold uppercase tracking-wider text-gray-400 mb-1">
-                          Rate
+                          Rate ({currency === "NGN" ? "₦" : "USDC"})
                         </label>
                         <input
-                          type="number"
-                          step="any"
-                          min={0}
+                          type="text"
+                          inputMode="decimal"
                           placeholder="0.00"
                           value={it.rate}
                           onChange={(e) =>
-                            updateItem(idx, "rate", Number(e.target.value))
+                            updateItemDecimal(idx, "rate", e.target.value)
                           }
-                          className="w-full bg-white border border-[#EAE8E4] rounded-md px-2.5 py-1.5 text-xs text-gray-800 text-right focus:outline-none focus:border-[#C85228] tabular-nums"
+                          className="w-full bg-white border border-[#EAE8E4] rounded-md px-3 py-1.5 text-xs text-gray-800 text-right focus:outline-none focus:border-[#C85228] tabular-nums"
                         />
                       </div>
 
@@ -688,9 +761,34 @@ export default function NewInvoicePage() {
                 />
               </div>
 
-              {/* Total summary */}
-              <div className="mt-4 flex flex-col items-end gap-1">
-                <div className="bg-[#F5F5F4] rounded-lg px-4 py-2.5 flex items-center gap-4 text-xs border border-[#EAE8E4]">
+              {/* Total Summary + Live Solana Settlement Equivalent */}
+              <div className="mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-[#EAE8E4]">
+                <div className="text-xs text-gray-500 tabular-nums">
+                  {currency === "NGN" ? (
+                    <span>
+                      Settles as{" "}
+                      <span className="font-semibold text-gray-900">
+                        ≈ {usdcSettlementAmount.toFixed(2)} USDC
+                      </span>{" "}
+                      on Solana Devnet{" "}
+                      <span className="text-gray-400">
+                        (1 USDC = ₦{NGN_PER_USDC.toLocaleString()})
+                      </span>
+                    </span>
+                  ) : (
+                    <span>
+                      Local equivalent:{" "}
+                      <span className="font-semibold text-gray-900">
+                        ≈ {formatNaira(usdcToNgn(usdcSettlementAmount))}
+                      </span>{" "}
+                      <span className="text-gray-400">
+                        (1 USDC = ₦{NGN_PER_USDC.toLocaleString()})
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="bg-[#F5F5F4] rounded-lg px-4 py-2.5 flex items-center gap-4 text-xs border border-[#EAE8E4] self-end sm:self-auto">
                   <span className="text-gray-500 font-medium">
                     Total Amount:
                   </span>
@@ -698,20 +796,11 @@ export default function NewInvoicePage() {
                     {formatInvoiceAmount(totalAmount, currency)}
                   </span>
                 </div>
-                {currency === "NGN" && (
-                  <p className="text-[11px] text-gray-500 tabular-nums">
-                    Solana Devnet Settlement:{" "}
-                    <span className="font-semibold text-gray-800">
-                      {formatUsdc(usdcSettlementAmount)}
-                    </span>{" "}
-                    (₦{NGN_PER_USDC.toLocaleString()} = 1 USDC)
-                  </p>
-                )}
               </div>
             </div>
 
             {/* Action buttons */}
-            <div className="flex flex-wrap items-center justify-end gap-3 mt-8 pt-4 border-t border-[#EAE8E4]">
+            <div className="flex flex-wrap items-center justify-end gap-3 mt-6 pt-4 border-t border-[#EAE8E4]">
               <Link
                 href="/invoices"
                 className="border border-[#EAE8E4] text-gray-700 bg-white hover:bg-[#FAF9F6] px-4 py-2 rounded-lg text-sm font-medium transition-colors"

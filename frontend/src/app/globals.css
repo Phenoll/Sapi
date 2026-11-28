@@ -157,6 +157,18 @@ html.dark textarea::placeholder {
   color: #6b6761;
 }
 
+/* Hide browser number input spin arrows globally */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
 /* Semantic Status & Pastel Banners in Obsidian Dark Mode */
 html.dark .bg-\[\#EAF7EF\],
 html.dark .bg-emerald-50,

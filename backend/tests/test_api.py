@@ -76,7 +76,7 @@ def test_create_invoice_defaults_and_computes_usdc_amount():
                 "invoice_number": inv_ngn_num,
                 "client_name": "Lagos Client",
                 "freelancer_wallet": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
-                "amount": 15000.0,
+                "amount": 13620.0,
                 "currency": "NGN",
             },
         )

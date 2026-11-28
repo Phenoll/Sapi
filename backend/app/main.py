@@ -27,7 +27,7 @@ from app.solana_service import (
     verify_usdc_invoice_payment,
 )
 
-NGN_PER_USDC = 1500.0
+NGN_PER_USDC = 1362.0
 ESCROW_PROGRAM_ID = os.getenv(
     "SAPI_ESCROW_PROGRAM_ID",
     "HUF8LNnmUhGffSVi5n32ge5wXQmPGPSSSTb9UHRwc44p",

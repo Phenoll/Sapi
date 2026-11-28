@@ -4,7 +4,13 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
 import { API_BASE } from "@/utils/api";
-import { formatNaira, formatUsdc, toUsdcAmount } from "@/utils/format";
+import {
+  formatCompactNaira,
+  formatNaira,
+  formatUsdc,
+  toUsdcAmount,
+  usdcToNgn,
+} from "@/utils/format";
 import { getExplorerAddressUrl, getExplorerTxUrl } from "@/utils/solanaPay";
 import {
   CreditCard,
@@ -40,11 +46,26 @@ interface ApiInvoice {
   owner_email?: string;
 }
 
+const AFRICAN_COUNTRIES = new Set([
+  "nigeria",
+  "kenya",
+  "ghana",
+  "south africa",
+  "rwanda",
+  "egypt",
+]);
+
+function inferDefaultDisplayCurrency(country?: string | null): "NGN" | "USDC" {
+  const c = (country || "nigeria").trim().toLowerCase();
+  return AFRICAN_COUNTRIES.has(c) || c === "" ? "NGN" : "USDC";
+}
+
 export default function PaymentsPage() {
   const [invoices, setInvoices] = useState<ApiInvoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [userEmail, setUserEmail] = useState("default@sapi.com");
+  const [displayCurrency, setDisplayCurrency] = useState<"NGN" | "USDC">("NGN");
 
   useEffect(() => {
     try {
@@ -54,14 +75,32 @@ export default function PaymentsPage() {
       const savedProfile =
         (activeEmail && localStorage.getItem(`sapi_profile_${activeEmail}`)) ||
         localStorage.getItem("sapi_user_profile");
+      let country = "Nigeria";
       if (savedProfile) {
         const parsed = JSON.parse(savedProfile);
         if (parsed.email) {
           setUserEmail(parsed.email);
         }
+        if (parsed.country) {
+          country = parsed.country;
+        }
+      }
+
+      const savedDisplay = localStorage.getItem("sapi_display_currency");
+      if (savedDisplay === "NGN" || savedDisplay === "USDC") {
+        setDisplayCurrency(savedDisplay);
+      } else {
+        setDisplayCurrency(inferDefaultDisplayCurrency(country));
       }
     } catch {}
   }, []);
+
+  const handleToggleDisplayCurrency = (next: "NGN" | "USDC") => {
+    setDisplayCurrency(next);
+    try {
+      localStorage.setItem("sapi_display_currency", next);
+    } catch {}
+  };
 
   const fetchPayments = async (email: string) => {
     setLoading(true);
@@ -116,6 +155,20 @@ export default function PaymentsPage() {
     (sum, inv) => sum + toUsdcAmount(inv.amount, inv.currency, inv.usdc_amount),
     0
   );
+
+  const formatPrimaryKpi = (usdcVal: number) => {
+    if (displayCurrency === "NGN") {
+      return usdcVal <= 0 ? "₦0.00" : formatCompactNaira(usdcToNgn(usdcVal));
+    }
+    return formatUsdc(usdcVal);
+  };
+
+  const formatSecondaryKpi = (usdcVal: number) => {
+    if (displayCurrency === "NGN") {
+      return `≈ ${formatUsdc(usdcVal)} on Solana`;
+    }
+    return `≈ ${formatNaira(usdcToNgn(usdcVal))}`;
+  };
 
   const filteredInvoices = invoices.filter((inv) => {
     if (!searchQuery.trim()) return true;
@@ -187,10 +240,28 @@ export default function PaymentsPage() {
               Payments &amp; Settlements
             </h1>
             <p className="text-sm text-gray-500 mt-1">
-              Track direct USDC transfers, locked milestone escrows, and on-chain receipts.
+              Track Naira equivalents, direct USDC transfers, and locked milestone escrows on Solana.
             </p>
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Display Currency Toggle */}
+            <div className="inline-flex items-center bg-[#F3F2EE] p-1 rounded-lg border border-[#EAE8E4] text-xs">
+              {(["NGN", "USDC"] as const).map((curr) => (
+                <button
+                  key={curr}
+                  type="button"
+                  onClick={() => handleToggleDisplayCurrency(curr)}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                    displayCurrency === curr
+                      ? "bg-white text-[#C85228] shadow-xs"
+                      : "text-[#686662] hover:text-gray-900"
+                  }`}
+                >
+                  {curr === "NGN" ? "NGN (₦)" : "USDC ($)"}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               onClick={() => fetchPayments(userEmail)}
@@ -214,16 +285,19 @@ export default function PaymentsPage() {
           <div className="bg-white border border-[#EAE8E4] rounded-xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold text-[#8C8985] uppercase tracking-wider">
-                Total Settled (USDC)
+                Total Settled ({displayCurrency})
               </span>
               <div className="w-7 h-7 rounded-lg bg-[#EAF7EF] flex items-center justify-center text-[#1E8E4E]">
                 <CheckCircle2 className="w-4 h-4" />
               </div>
             </div>
             <div className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
-              {formatUsdc(totalSettledUsdc)}
+              {formatPrimaryKpi(totalSettledUsdc)}
             </div>
-            <div className="mt-2 flex items-center gap-1.5 text-xs text-[#1E8E4E] font-medium tabular-nums">
+            <p className="mt-1 text-xs text-gray-500 tabular-nums">
+              {formatSecondaryKpi(totalSettledUsdc)}
+            </p>
+            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#1E8E4E] font-medium tabular-nums">
               <span>{paidInvoices.length} invoices verified on Solana Devnet</span>
             </div>
           </div>
@@ -231,16 +305,19 @@ export default function PaymentsPage() {
           <div className="bg-white border border-[#EAE8E4] rounded-xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold text-[#8C8985] uppercase tracking-wider">
-                Awaiting Payment (USDC)
+                Awaiting Payment ({displayCurrency})
               </span>
               <div className="w-7 h-7 rounded-lg bg-[#FEF4E6] flex items-center justify-center text-[#D97706]">
                 <Clock className="w-4 h-4" />
               </div>
             </div>
             <div className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
-              {formatUsdc(awaitingPaymentUsdc)}
+              {formatPrimaryKpi(awaitingPaymentUsdc)}
             </div>
-            <div className="mt-2 flex items-center gap-1.5 text-xs text-[#D97706] font-medium tabular-nums">
+            <p className="mt-1 text-xs text-gray-500 tabular-nums">
+              {formatSecondaryKpi(awaitingPaymentUsdc)}
+            </p>
+            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#D97706] font-medium tabular-nums">
               <span>{pendingInvoices.length} invoices pending payment</span>
             </div>
           </div>
@@ -248,16 +325,19 @@ export default function PaymentsPage() {
           <div className="bg-white border border-[#EAE8E4] rounded-xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold text-[#8C8985] uppercase tracking-wider">
-                Locked in Escrow (USDC)
+                Locked in Escrow ({displayCurrency})
               </span>
               <div className="w-7 h-7 rounded-lg bg-[#C85228]/10 flex items-center justify-center text-[#C85228]">
                 <Lock className="w-4 h-4" />
               </div>
             </div>
             <div className="text-2xl font-bold text-gray-900 tracking-tight tabular-nums">
-              {formatUsdc(lockedEscrowUsdc)}
+              {formatPrimaryKpi(lockedEscrowUsdc)}
             </div>
-            <div className="mt-2 flex items-center gap-1.5 text-xs text-gray-500 font-medium tabular-nums">
+            <p className="mt-1 text-xs text-gray-500 tabular-nums">
+              {formatSecondaryKpi(lockedEscrowUsdc)}
+            </p>
+            <div className="mt-2 flex items-center gap-1.5 text-[11px] text-gray-500 font-medium tabular-nums">
               <span>{escrowedInvoices.length} active Anchor milestone vaults</span>
             </div>
           </div>
@@ -317,7 +397,7 @@ export default function PaymentsPage() {
                       Client
                     </th>
                     <th className="py-3 px-4 text-xs text-[#8C8985] uppercase tracking-wider font-semibold text-right">
-                      Amount (USDC)
+                      Amount ({displayCurrency})
                     </th>
                     <th className="py-3 px-4 text-xs text-[#8C8985] uppercase tracking-wider font-semibold">
                       Settlement Method
@@ -337,6 +417,10 @@ export default function PaymentsPage() {
                       inv.currency,
                       inv.usdc_amount
                     );
+                    const ngnVal =
+                      inv.currency?.toUpperCase() === "NGN"
+                        ? inv.amount
+                        : usdcToNgn(usdcVal);
                     const isEscrowMode =
                       inv.payment_mode === "escrow" || Boolean(inv.escrow_pda);
                     const refLabel = inv.solana_reference
@@ -374,13 +458,24 @@ export default function PaymentsPage() {
                         </td>
 
                         <td className="py-3.5 px-4 text-right tabular-nums">
-                          <div className="font-bold text-gray-900">
-                            {formatUsdc(usdcVal)}
-                          </div>
-                          {inv.currency?.toUpperCase() === "NGN" && (
-                            <div className="text-[11px] text-gray-400">
-                              {formatNaira(inv.amount)}
-                            </div>
+                          {displayCurrency === "NGN" ? (
+                            <>
+                              <div className="font-bold text-gray-900">
+                                {formatNaira(ngnVal)}
+                              </div>
+                              <div className="text-[11px] text-gray-400">
+                                ≈ {formatUsdc(usdcVal)}
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="font-bold text-gray-900">
+                                {formatUsdc(usdcVal)}
+                              </div>
+                              <div className="text-[11px] text-gray-400">
+                                ≈ {formatNaira(ngnVal)}
+                              </div>
+                            </>
                           )}
                         </td>
 
