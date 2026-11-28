@@ -426,13 +426,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     []
   );
 
-  // Hydrate persisted session & silently verify non-demo token against /auth/me
+  // Hydrate persisted session & silently verify non-demo token against /auth/me.
+  // Only clear auth state on explicit HTTP 401 — never on 502/503 cold starts or timeouts.
   useEffect(() => {
     loadAccountState();
 
     const handleUpdate = () => loadAccountState();
+    const handleExplicitUnauthorized = () => {
+      clearSessionStorage();
+      setProfile(EMPTY_PROFILE());
+      setIsAuthenticated(false);
+    };
+
     window.addEventListener("sapi_profile_updated", handleUpdate);
     window.addEventListener("sapi_theme_updated", handleUpdate);
+    window.addEventListener("sapi_unauthorized", handleExplicitUnauthorized);
 
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const handleSystemChange = () => {
@@ -453,13 +461,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       })
         .then((res) => {
           if (res.status === 401) {
-            clearSessionStorage();
-            setProfile(EMPTY_PROFILE());
-            setIsAuthenticated(false);
+            handleExplicitUnauthorized();
           }
+          // Ignore 502/503/504 (e.g. Render cold starts) and other transient errors
         })
         .catch(() => {
-          // Keep local session active if backend is temporarily offline
+          // Keep local session active on network errors or request timeouts
         });
     }
 
@@ -467,6 +474,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       controller.abort();
       window.removeEventListener("sapi_profile_updated", handleUpdate);
       window.removeEventListener("sapi_theme_updated", handleUpdate);
+      window.removeEventListener("sapi_unauthorized", handleExplicitUnauthorized);
       mediaQuery.removeEventListener("change", handleSystemChange);
     };
   }, [loadAccountState, clearSessionStorage]);
